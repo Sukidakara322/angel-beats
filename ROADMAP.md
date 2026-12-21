@@ -13,6 +13,10 @@ What decides "production quality", in order of impact:
 
 Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-21
 
+**Everything planned is built.** Known limits: one time signature per song; the Patterns piano roll
+edits on a 1/16 grid (Lines has triplets / 1/32); recorded takes are placed linearly (a take recorded
+across a loop wrap just runs on past the loop end).
+
 ### Gain staging (done 2026-12-21, applies to every song)
 - The summed mix is trimmed **−6 dB** before the master chain. Before, a plain drums + guitar
   song drove the limiter 8 dB deep; now ~1–2 dB (transients only). Use **Loudness** on the
@@ -30,8 +34,8 @@ Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-
 | ✅ | Swing (project) | 0–75 %, delays every off-beat 16th; heard live and in the export |
 | ✅ | Humanize (per track) | Timing (ms) and velocity spread, deterministic per note so the export matches what you hear |
 | ✅ | Transpose selection (Lines) | Shift+↑/↓ = semitone, Ctrl+Shift+↑/↓ = octave |
-| ⬜ | Quantize / nudge selection | |
-| ⬜ | Triplet / 1/32 grids (fractional steps) | Needs fractional note positions in both editors |
+| 🟡 | Quantize / nudge selection | Nudge done (Shift+←/→); quantize not needed until off-grid notes exist |
+| ✅ | Triplet / 1/32 grids | Lines: Grid = 1/16, 1/32, 1/16 triplet, 1/8 triplet. Notes sit on a 1/6-step lattice; measured onsets exactly ⅔ of a 16th apart. The Patterns piano roll stays on 1/16 (plays triplet notes fine) |
 
 ## Stage 2 — Real sounds (samples)
 | | Item | Notes |
@@ -41,8 +45,8 @@ Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-
 | ✅ | Sampler instrument | Any WAV / MP3 / OGG played chromatically (root note, tune, ADSR, gain); "Import sample…" in Add track |
 | ✅ | Cabinet impulse responses for guitar & bass amps | `samples/ir/cab/*.wav` show up in the amp's "Cabinet" control; each IR is level-matched to the built-in cabinet automatically (100 Hz–5 kHz) |
 | ✅ | Reverb impulse responses | `samples/ir/reverb/*.wav` in the Reverb bus "Room" control (synthetic room stays the default) |
-| ⬜ | Audio clips on the timeline (vocals, recorded guitar) | Needs an audio lane type + waveform drawing |
-| ⬜ | Recording from microphone / audio interface | After audio clips |
+| ✅ | Audio tracks (vocals, recorded guitar, any file) | "Audio track" in Add track (both modes): waveform clips, drag to move, right-click delete, double-click = clip volume; through the full mixer chain; in stems / conversions |
+| ✅ | Recording from microphone / audio interface | ● Arm on an audio track + ● REC + ▶; 24-bit takes saved to samples/user; latency compensation (⚙), input monitoring (🎧); Ctrl+Z removes a take |
 
 ## Stage 3 — Performance & mix quality
 | | Item | Notes |
@@ -53,26 +57,29 @@ Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-
 | ✅ | Loudness meter (LUFS short-term / integrated) + limiting amount | Mixer master strip; exports report integrated LUFS (BS.1770 gating). True peak: not yet |
 | ✅ | Drive (saturation) per track | Mixer → track effects |
 | ✅ | Export 16-bit (dithered) / 24-bit WAV, and stems (one WAV per track, same length) | Stems skip the master glue / loudness |
-| ⬜ | Automation lanes (volume, pan, filter, sends, any sound control) | Biggest remaining mix feature — recommended next |
-| ⬜ | Stems keep the sidechain ducking of muted sources | Today a stem of a ducked track has no ducking (its source is muted in that render) |
-| ⬜ | Group buses (Drum bus, Guitar bus) with their own chain | |
-| ⬜ | More inserts: saturation, gate, transient shaper, multiband | |
-| ⬜ | Per-note guitar articulations: palm mute, bend, slide, vibrato | |
+| ✅ | Automation lanes: volume, pan, low-pass, high-pass, reverb / delay send per track or bus, master volume, tempo, and every instrument sound control (amp drive, tone, sampler filter…) | "Automation" strip under Lines and under the Song timeline; click = point, drag, right-click = delete, Shift+drag = draw. Identical in the export (instrument controls are applied at exact render times) |
+| ✅ | Stems keep the sidechain ducking of muted sources | |
+| ✅ | Group buses (Drum bus, Guitar bus) with their own chain | Mixer → + Bus; a track's Output → Send to; bus = fader, pan, mute, EQ, drive, comp, chorus, sends |
+| ✅ | More inserts | Per track / bus: drive, gate, transient shaper (attack / sustain). Master: multiband compressor (3 bands) |
+| ✅ | Per-note articulations: palm mute, bend ½ / 1, vibrato, slide in / out | Lines selection bar (P = palm mute); guitar, bass and sampler; measured: bends land exactly on +1 / +2 semitones |
+| ✅ | Articulations in the Patterns piano roll | Technique selector: click notes to switch it on / off |
 
 ## Stage 4 — Arrangement
 | | Item | Notes |
 |---|---|---|
-| ⬜ | Markers / sections (Intro, Verse, Chorus…) | |
-| ⬜ | Insert / delete bars across all tracks | |
-| ⬜ | Lines → Patterns conversion (or sections inside Lines) | So repeated sections aren't pasted by hand |
-| ⬜ | Time signatures and tempo changes | |
+| ✅ | Markers / sections (Intro, Verse, Chorus…) | Lines: double-click the ruler, click a marker = loop its section, right-click = rename / delete. Song: Markers… button |
+| ✅ | Insert / delete bars across all tracks | Moves notes / clips, automation, markers and the loop together. Lines: − Bars offers the loop region |
+| ✅ | Lines → Patterns and Patterns → Lines | Sections (markers, else every 4 bars) become parts; identical sections share one part. Round trip verified note-for-note |
+| ✅ | Time signature and tempo changes | Time field in the transport (3/4, 6/8, 7/8, 5/4…) for the whole song; tempo changes / ramps = Automation → Song · Tempo. One time signature per song (no mid-song meter changes) |
 
 ## Stage 5 — Input & polish
 | | Item | Notes |
 |---|---|---|
-| ⬜ | MIDI keyboard input (Web MIDI) | |
-| ⬜ | MP3 export | |
-| ⬜ | Spectrum analyser / reference track A/B | |
+| ✅ | MIDI keyboard input (Web MIDI) | 🎹 MIDI button; plays + records (with velocity) into the open line / track; drums use the General MIDI map |
+| ✅ | MIDI note length on record (note-off) | |
+| ✅ | MP3 export (320 kbps) | LAME encoder (js/vendor/lame.min.js, LGPL — unmodified, loaded only when exporting MP3) |
+| ✅ | Spectrum analyser | Mixer → Master |
+| ✅ | Reference track A/B | Mixer → Master: load a song, switch A (mix) / B (reference) in sync while playing, match loudness |
 
 ---
 

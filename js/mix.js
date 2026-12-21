@@ -86,6 +86,30 @@ SoundPad.Channel = class Channel {
     return this.n.input;
   }
 
+  /** All nodes (built on first use) — for automation. */
+  nodes() {
+    if (!this.n) this._build();
+    return this.n;
+  }
+
+  /** Where this channel's output goes: its group bus (track.bus), or the master. */
+  output() {
+    const id = this.track.bus;
+    const bus = id && this.engine.groups && this.engine.groups.get(id);
+    return bus && bus !== this ? bus.input : this.engine.master;
+  }
+
+  /** Re-connect the output after the track's bus changed. */
+  reroute() {
+    const n = this.n;
+    if (!n) return;
+    const dest = this.output();
+    if (dest === n.dest) return;
+    try { n.pan.disconnect(n.dest); } catch { /* not connected */ }
+    n.pan.connect(dest);
+    n.dest = dest;
+  }
+
   get fx() {
     return { ...SoundPad.Project.TRACK_FX_DEFAULTS, ...(this.track.fx || {}) };
   }
@@ -108,6 +132,10 @@ SoundPad.Channel = class Channel {
     n.satOut = ctx.createGain();
     n.input.connect(n.satDry).connect(n.satOut);
     n.input.connect(n.satPre).connect(n.sat).connect(n.satWet).connect(n.satOut);
+    // Gate + transient shaper (an AudioWorklet; skipped where worklets aren't available).
+    n.shaper = ctx._spWorklets
+      ? new AudioWorkletNode(ctx, "soundpad-shaper", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" })
+      : null;
     n.lowCut = bq("highpass", 20);
     n.eqLow = bq("lowshelf", 120);
     n.eqMid = bq("peaking", 1000, 0.9);
@@ -117,13 +145,18 @@ SoundPad.Channel = class Channel {
     n.comp.attack.value = 0.005;
     n.comp.release.value = 0.2;
     n.makeup = ctx.createGain();
-    n.satOut.connect(n.lowCut).connect(n.eqLow).connect(n.eqMid).connect(n.eqHigh).connect(n.comp).connect(n.makeup);
+    (n.shaper ? n.satOut.connect(n.shaper) : n.satOut).connect(n.lowCut).connect(n.eqLow).connect(n.eqMid).connect(n.eqHigh).connect(n.comp).connect(n.makeup);
+
+    // Automation sweep filters (fully open unless a lane moves them — see js/automation.js).
+    n.autoHp = bq("highpass", 20);
+    n.autoLp = bq("lowpass", 20000);
+    n.makeup.connect(n.autoHp).connect(n.autoLp);
 
     // Chorus: the dry signal + two slowly wobbling short delays panned apart (width).
     n.dry = ctx.createGain();
     n.wet = ctx.createGain();
     n.duck = ctx.createGain();
-    n.makeup.connect(n.dry).connect(n.duck);
+    n.autoLp.connect(n.dry).connect(n.duck);
     [[0.011, 0.53, -0.75], [0.017, 0.71, 0.75]].forEach(([base, rate, pan]) => {
       const d = ctx.createDelay(0.05);
       d.delayTime.value = base;
@@ -135,14 +168,16 @@ SoundPad.Channel = class Channel {
       lfo.start();
       const p = ctx.createStereoPanner();
       p.pan.value = pan;
-      n.makeup.connect(d).connect(p).connect(n.wet);
+      n.autoLp.connect(d).connect(p).connect(n.wet);
       n.lfos.push(lfo);
     });
     n.wet.connect(n.duck);
 
     n.fader = ctx.createGain();
+    n.autoGain = ctx.createGain();        // automation volume (1 = no change); before the sends, like the fader
     n.pan = ctx.createStereoPanner();
-    n.duck.connect(n.fader).connect(n.pan).connect(this.engine.master);
+    n.dest = this.output();
+    n.duck.connect(n.autoGain).connect(n.fader).connect(n.pan).connect(n.dest);
 
     // Post-fader sends to the shared buses.
     n.sendRev = ctx.createGain();
@@ -171,6 +206,12 @@ SoundPad.Channel = class Channel {
     set(n.satDry.gain, 1 - d);
     set(n.satPre.gain, (1 + 14 * d) / SoundPad.Mix.SAT_RANGE);
     set(n.satWet.gain, d / (1 + 4 * d));
+    if (n.shaper) {
+      const pm = n.shaper.parameters;
+      set(pm.get("gate"), f.gate <= -80 ? -100 : f.gate);
+      set(pm.get("attack"), f.tAttack || 0);
+      set(pm.get("sustain"), f.tSustain || 0);
+    }
     set(n.lowCut.frequency, f.lowCut);
     set(n.eqLow.gain, f.eqLow);
     set(n.eqMid.gain, f.eqMid);
@@ -182,10 +223,13 @@ SoundPad.Channel = class Channel {
     set(n.makeup.gain, Math.pow(10, (6 * f.comp) / 20));
     set(n.dry.gain, 1 - 0.35 * f.chorus);
     set(n.wet.gain, 0.6 * f.chorus);
-    set(n.fader.gain, tr.volume ?? 1);
-    set(n.pan.pan, tr.pan ?? 0);
-    set(n.sendRev.gain, f.reverb);
-    set(n.sendDly.gain, f.delay);
+    // A bus has no notes to skip, so its mute is a silent fader.
+    set(n.fader.gain, tr.type === "bus" && tr.mute ? 0 : tr.volume ?? 1);
+    // Automated params are driven by the automation lane (js/automation.js) — leave them alone.
+    const auto = this.automated;
+    if (!auto || !auto.has("pan")) set(n.pan.pan, tr.pan ?? 0);
+    if (!auto || !auto.has("reverb")) set(n.sendRev.gain, f.reverb);
+    if (!auto || !auto.has("delay")) set(n.sendDly.gain, f.delay);
   }
 
   /** Sidechain: dip to (1 − amount) at `time`, then recover over `releaseSec`. */
@@ -211,7 +255,8 @@ SoundPad.Channel = class Channel {
     const n = this.n;
     if (!n) return;
     n.lfos.forEach((l) => { try { l.stop(); } catch { /* already stopped */ } });
-    [n.pan, n.sendRev, n.sendDly].forEach((x) => x.disconnect());
+    [n.pan, n.sendRev, n.sendDly, n.satOut].forEach((x) => x.disconnect());
+    if (n.shaper) n.shaper.disconnect();          // lets the worklet stop processing
     this.n = null;
   }
 };

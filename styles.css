@@ -614,3 +614,37 @@ html, body {
 .mx-loud-v.hot { color: var(--accent); }
 .mx-loud-row em { font-style: normal; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
 .mx-loud p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); max-width: 860px; }
+/* --- Automation lanes + group buses --- */
+.auto-label { display: flex; align-items: center; gap: 4px; padding-right: 6px; min-width: 0; }
+.auto-sel {
+  flex: 1; min-width: 0; padding: 4px 6px; font-size: 12px; cursor: pointer;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+}
+.auto-toggle { white-space: nowrap; }
+.auto-lane { display: block; border-radius: 6px; cursor: crosshair; touch-action: none; }
+.ln-auto-row.closed .auto-lane, .tl-auto.closed .auto-lane,
+.ln-auto-row.closed .auto-sel, .tl-auto.closed .auto-sel,
+.ln-auto-row.closed [data-act="autoClear"], .tl-auto.closed [data-act="autoClear"] { display: none; }
+.tl-auto { margin-top: 8px; align-items: center; }
+.mx-strip.mx-group { background: #1d1a26; }
+.mx-bus-tools { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.mx-bus-tools span { flex: 1; }
+/* --- Articulations --- */
+.ln-art { border-left: 1px solid var(--line); padding-left: 8px; }
+.art-btn.on { background: #3a2f12; border-color: #ffd166; color: #ffd166; }
+.mx-spectrum { display: block; width: 100%; height: 120px; border-radius: 6px; margin-bottom: 10px; }
+
+/* --- Audio tracks --- */
+.ms.arm.on, .tbtn.on[data-a="arm"] { background: #4a1c1c; border-color: #ff5d5d; color: #ff8a8a; }
+.ln-keys .ms { font-size: 11px; padding: 1px 6px; }
+.audio-clips { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.audio-clips th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 4px 6px; }
+.audio-clips td { padding: 4px 6px; border-top: 1px solid var(--line); }
+.audio-clips .loop-in { width: 64px; }
+.audio-empty { color: var(--muted); }
+/* --- Reference A/B --- */
+.mx-ref { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+.mx-ref b { color: var(--text); }
+.mx-ref-name { color: var(--text); }
+.mx-ab .tbtn.on { background: #1d3a5c; border-color: #4da3ff; color: #cfe5ff; }
+.pr-art { margin-left: auto; }

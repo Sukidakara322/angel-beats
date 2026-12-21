@@ -24,7 +24,7 @@ window.SoundPad = window.SoundPad || {};
 SoundPad.Lines = {
   KIND: "lines",
   VERSION: 1,
-  BAR: 16,
+  get BAR() { return SoundPad.Meter.bar; },   // steps per bar (time signature, js/timing.js)
   MAX_STEPS: 999 * 16,
   MAX_LINES: 32,
   SIZES: ["min", "s", "m", "l"],
@@ -44,9 +44,13 @@ SoundPad.Lines = {
       name,
       bpm: 120,
       swing: 50,
+      meter: { num: 4, den: 4 },
       mix: { ...this.P.MIX_DEFAULTS },
       loop: null,
       tracks: [],
+      buses: [],
+      automation: [],
+      markers: [],
     };
     this.addLine(p, "drums", "Drums", "hard");
     this.addLine(p, "bass-guitar", "Bass", this.P.DEFAULT_PRESETS["bass-guitar"]);
@@ -70,8 +74,10 @@ SoundPad.Lines = {
       mute: false,
       solo: false,
       fx: { ...P.TRACK_FX_DEFAULTS },
+      bus: "",
       size: this.DEFAULT_SIZE,
       notes: [],
+      ...(type === "audio" ? { audio: [] } : {}),
     };
     p.tracks.push(line);
     return line;
@@ -86,6 +92,7 @@ SoundPad.Lines = {
     if (p.tracks.length <= 1 || !this.line(p, id)) return false;
     p.tracks = p.tracks.filter((t) => t.id !== id);
     p.tracks.forEach((t) => { if (t.fx && t.fx.duckSource === id) t.fx = { ...t.fx, duckSource: "" }; });
+    SoundPad.Automation.dropTrack(p, id);
     return true;
   },
 
@@ -111,7 +118,10 @@ SoundPad.Lines = {
   /** Step just past the last note of any line (0 = nothing written yet). */
   end(p) {
     let end = 0;
-    for (const t of p.tracks) for (const n of t.notes) end = Math.max(end, n.step + n.len);
+    for (const t of p.tracks) {
+      for (const n of t.notes) end = Math.max(end, n.step + n.len);
+      for (const c of t.audio || []) end = Math.max(end, SoundPad.Tempo.clipEnd(p, c));
+    }
     return end;
   },
 
@@ -159,7 +169,8 @@ SoundPad.Lines = {
 
   /** Step → "3", "3.2" or "3.2.4" (bar.beat.step, all from 1). */
   fmtPos(step) {
-    const bar = Math.floor(step / 16) + 1, beat = Math.floor((step % 16) / 4) + 1, st = step % 4;
+    const BR = SoundPad.Meter.bar, BT = SoundPad.Meter.beat;
+    const bar = Math.floor(step / BR) + 1, beat = Math.floor((step % BR) / BT) + 1, st = Math.round((step % BT) * 100) / 100;
     return st ? `${bar}.${beat}.${st + 1}` : beat > 1 ? `${bar}.${beat}` : `${bar}`;
   },
 
@@ -168,8 +179,9 @@ SoundPad.Lines = {
     const parts = String(text || "").trim().split(/[.:,\s]+/).filter(Boolean).map(Number);
     if (!parts.length || parts.length > 3 || parts.some((n) => !Number.isInteger(n) || n < 1)) return null;
     const [bar, beat = 1, st = 1] = parts;
-    if (beat > 4 || st > 4) return null;
-    return Math.min(this.MAX_STEPS, (bar - 1) * 16 + (beat - 1) * 4 + (st - 1));
+    const BR = SoundPad.Meter.bar, BT = SoundPad.Meter.beat;
+    if (beat > SoundPad.Meter.num || st > BT) return null;
+    return Math.min(this.MAX_STEPS, (bar - 1) * BR + (beat - 1) * BT + (st - 1));
   },
 
   // --- Save / load -------------------------------------------------------
@@ -182,13 +194,18 @@ SoundPad.Lines = {
       name: p.name,
       bpm: p.bpm,
       swing: p.swing,
+      meter: { ...(p.meter || { num: 4, den: 4 }) },
       mix: { ...p.mix },
       loop: p.loop ? { ...p.loop } : null,
       lines: p.tracks.map((t) => ({
         id: t.id, name: t.name, type: t.type, preset: t.preset, params: { ...t.params },
-        volume: t.volume, pan: t.pan, mute: t.mute, solo: t.solo, fx: { ...t.fx }, size: t.size,
+        volume: t.volume, pan: t.pan, mute: t.mute, solo: t.solo, fx: { ...t.fx }, bus: t.bus || "", size: t.size,
+        ...(t.type === "audio" ? { audio: (t.audio || []).map((c) => ({ ...c })) } : {}),
         notes: t.notes.map((n) => ({ ...n })),
       })),
+      buses: (p.buses || []).map((b) => ({ ...b, fx: { ...b.fx } })),
+      automation: (p.automation || []).map((a) => ({ ...a, points: a.points.map((pt) => ({ ...pt })) })),
+      markers: (p.markers || []).map((m) => ({ ...m })),
     };
   },
 
@@ -202,6 +219,7 @@ SoundPad.Lines = {
       name: src.name || "",
       bpm: src.bpm || 120,
       swing: P.clampSwing(src.swing),
+      meter: SoundPad.Meter.clean(src.meter),
       mix: { ...P.MIX_DEFAULTS, ...(src.mix && typeof src.mix === "object" ? src.mix : {}) },
       loop: null,
       tracks: [],
@@ -219,15 +237,12 @@ SoundPad.Lines = {
         mute: !!l.mute,
         solo: !!l.solo,
         fx: { ...P.TRACK_FX_DEFAULTS, ...(l.fx && typeof l.fx === "object" ? l.fx : {}) },
+        bus: l.bus || "",
+        ...(type === "audio" ? { audio: P.cleanAudio(l.audio) } : {}),
         size: this.SIZES.includes(l.size) ? l.size : this.DEFAULT_SIZE,
         notes: (Array.isArray(l.notes) ? l.notes : [])
           .filter((n) => n && n.step >= 0 && n.step < MAX && n.key !== undefined)
-          .map((n) => ({
-            step: Math.round(n.step),
-            len: Math.max(1, Math.min(Math.round(n.len || 1), MAX - n.step)),
-            key: n.key,
-            vel: n.vel ?? SoundPad.DEFAULT_VEL,
-          })),
+          .map((n) => P.cleanNote(n, MAX)),
       });
     });
     // A sidechain source must be another line that exists.
@@ -238,6 +253,10 @@ SoundPad.Lines = {
     p.loop = loop && loop.start >= 0 && loop.end > loop.start
       ? { start: loop.start, end: Math.min(MAX, loop.end), on: loop.on !== false } : null;
     if (!p.tracks.length) this.addLine(p, "drums", "Drums", "hard");
+    p.buses = src.buses;
+    p.automation = src.automation;
+    p.markers = src.markers;
+    P.normalizeRouting(p);
     return p;
   },
 };

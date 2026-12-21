@@ -25,6 +25,7 @@ SoundPad.Export = {
    */
   async render(project, { sampleRate = this.SAMPLE_RATE, only = null, stem = false } = {}) {
     const P = SoundPad.Project, L = SoundPad.Lines;
+    SoundPad.Meter.apply(project);      // bar length (time signature)
     const lines = L.isLines(project);   // a Lines project: every line from bar 1
     const last = lines ? L.end(project) : P.songEnd(project);
     if (!last) throw new Error(lines ? "Nothing to export — write some notes first." : "The song is empty — place some parts on the timeline first.");
@@ -39,11 +40,16 @@ SoundPad.Export = {
 
     const engine = new SoundPad.Engine();
     engine.setBpm(project.bpm);
-    const sps = engine.secondsPerStep();
-    const songEnd = this.LEAD_IN + end * sps;
+    const songEnd = this.LEAD_IN + SoundPad.Tempo.timeBetween(project, 0, end);    // tempo changes included
     const ctx = new OfflineAudioContext(2, Math.ceil((songEnd + this.MAX_TAIL) * sampleRate), sampleRate);
     await engine.initOffline(ctx, mix);
 
+    // Group buses first: the track channels route into them.
+    const groups = (project.buses || []).map((bus) => {
+      const channel = new SoundPad.Channel(engine, bus);
+      engine.groups.set(bus.id, channel);
+      return { track: bus, channel };
+    });
     const tracks = src.tracks.map((track) => {
       const channel = new SoundPad.Channel(engine, track);
       const instrument = SoundPad.makeInstrument(engine, channel, track);
@@ -52,9 +58,14 @@ SoundPad.Export = {
     await Promise.all(tracks.map((t) => (t.instrument.ready ? t.instrument.ready() : null)));
     const player = new SoundPad.Player(engine);
     player.range = { start: 0, end };
-    player.setProject(src, tracks);
+    player.duckFromMuted = !!only;        // a stem keeps the ducking its (muted) sidechain source causes
+    player.setProject(src, tracks, groups);
     player.setMode(lines ? "lines" : "song");
-    for (let s = 0; s < end; s++) player.onStep(s, this.LEAD_IN + s * sps);
+    let t = this.LEAD_IN;
+    for (let s = 0; s < end; s++) {
+      player.onStep(s, t);
+      t += engine.stepDuration(s);
+    }
 
     const buffer = await ctx.startRendering();
     return { buffer, songEnd };
@@ -128,7 +139,7 @@ SoundPad.Export = {
   async stems(project, { bits = 24, onProgress = null } = {}) {
     const P = SoundPad.Project, L = SoundPad.Lines;
     const lines = L.isLines(project);
-    const used = project.tracks.filter((t) => !t.mute && (lines ? t.notes.length : P.clipsOf(project, t.id).length));
+    const used = project.tracks.filter((t) => !t.mute && ((t.audio || []).length || (lines ? t.notes.length : P.clipsOf(project, t.id).length)));
     const out = [];
     for (let i = 0; i < used.length; i++) {
       const t = used[i];
@@ -137,6 +148,55 @@ SoundPad.Export = {
       out.push({ name: t.name, blob: this.toWav(buffer, buffer.length, bits) });
     }
     return out;
+  },
+
+  /** The MP3 encoder (LAME, js/vendor/lame.min.js — LGPL) is loaded the first time it's needed. */
+  _loadLame() {
+    if (window.lamejs) return Promise.resolve();
+    if (!this._lame) {
+      this._lame = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "js/vendor/lame.min.js";
+        s.onload = () => (window.lamejs ? resolve() : reject(new Error("MP3 encoder didn't load")));
+        s.onerror = () => { this._lame = null; reject(new Error("MP3 encoder missing (js/vendor/lame.min.js)")); };
+        document.head.appendChild(s);
+      });
+    }
+    return this._lame;
+  },
+
+  /** Stereo MP3 of the first `frames` frames at `kbps` (constant bit rate). */
+  async toMp3(buffer, frames = buffer.length, kbps = 320) {
+    await this._loadLame();
+    const sr = buffer.sampleRate;
+    const enc = new window.lamejs.Mp3Encoder(2, sr, kbps);
+    const L = buffer.getChannelData(0), R = buffer.getChannelData(buffer.numberOfChannels > 1 ? 1 : 0);
+    const block = 1152, out = [];
+    const toI16 = (src, a, b) => {
+      const d = new Int16Array(b - a);
+      for (let i = a; i < b; i++) {
+        const s = Math.max(-1, Math.min(1, src[i] + (Math.random() - Math.random()) / 32767));   // TPDF dither
+        d[i - a] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return d;
+    };
+    for (let i = 0, n = 0; i < frames; i += block, n++) {
+      const e = Math.min(frames, i + block);
+      const chunk = enc.encodeBuffer(toI16(L, i, e), toI16(R, i, e));
+      if (chunk.length) out.push(chunk);
+      if (n % 400 === 399) await new Promise((r) => setTimeout(r, 0));    // keep the page responsive
+    }
+    const end = enc.flush();
+    if (end.length) out.push(end);
+    return new Blob(out, { type: "audio/mpeg" });
+  },
+
+  /** Render + encode the whole mix as MP3. → { blob, seconds, peak, lufs } */
+  async mp3(project, { kbps = 320 } = {}) {
+    const { buffer, songEnd } = await this.render(project);
+    const frames = this._endFrame(buffer, songEnd);
+    const lufs = SoundPad.Loudness.integrated(buffer, frames).lufs;
+    return { blob: await this.toMp3(buffer, frames, kbps), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), lufs };
   },
 
   /** Save a blob as a file (browser download). */

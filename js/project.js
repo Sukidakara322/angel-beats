@@ -34,12 +34,12 @@ window.SoundPad = window.SoundPad || {};
 
 SoundPad.Project = {
   VERSION: 3,
-  BAR: 16,
+  get BAR() { return SoundPad.Meter.bar; },   // steps per bar (time signature, js/timing.js)
   MAX_PART_STEPS: 32 * 16,        // 32 bars
   MAX_SONG_STEPS: 999 * 16,
   MAX_TRACKS: 32,
   // Every track type (a sampler's preset is its audio file, so it has no default).
-  DEFAULT_PRESETS: { drums: "hard", synth: "growl-bass", guitar: "clean", "bass-guitar": "metal-bass", sampler: null },
+  DEFAULT_PRESETS: { drums: "hard", synth: "growl-bass", guitar: "clean", "bass-guitar": "metal-bass", sampler: null, audio: "audio" },
 
   /**
    * A track's mixer effects. Every value at its default = no effect.
@@ -57,6 +57,8 @@ SoundPad.Project = {
     comp: 0, chorus: 0, reverb: 0, delay: 0,
     duckSource: "", duck: 0.6, duckRelease: 180,
     humTime: 0, humVel: 0, double: 0, drive: 0,
+    // gate dB (−80 = off) · tAttack / tSustain −1…1 = transient shaper (js/dynamics-worklet.js)
+    gate: -80, tAttack: 0, tSustain: 0,
   },
 
   /** Shared buses + master. Returns/master are linear gains; reverbSize in seconds. */
@@ -65,7 +67,7 @@ SoundPad.Project = {
     reverbReturn: 0.8, reverbSize: 2.2, reverbIr: "",
     delayReturn: 0.7, delayTime: "1/8d", delayFeedback: 0.35,
     // Master section: glue = bus compressor 0…1, loudness = dB pushed into the limiter (0…12)
-    glue: 0, loudness: 0,
+    glue: 0, loudness: 0, multiband: 0,
   },
 
   /** Delay times, synced to the tempo: [id, length in beats]. */
@@ -82,10 +84,14 @@ SoundPad.Project = {
       name,
       bpm: 120,
       swing: 50,
+      meter: { num: 4, den: 4 },
       tracks: [],
       parts: [],
       timeline: { clips: [], loop: null },
       mix: { ...this.MIX_DEFAULTS },
+      buses: [],
+      automation: [],
+      markers: [],
     };
     this.addTrack(p, "drums", "Drums", "hard");
     this.addTrack(p, "synth", "Bass", "growl-bass");
@@ -107,6 +113,7 @@ SoundPad.Project = {
       mute: false,
       solo: false,
       fx: { ...this.TRACK_FX_DEFAULTS },
+      bus: "",
       currentPartId: null,
     };
     p.tracks.push(track);
@@ -192,7 +199,96 @@ SoundPad.Project = {
     p.parts = p.parts.filter((x) => x.trackId !== trackId);
     p.timeline.clips = p.timeline.clips.filter((c) => c.trackId !== trackId);
     p.tracks.forEach((t) => { if (t.fx && t.fx.duckSource === trackId) t.fx = { ...t.fx, duckSource: "" }; });
+    SoundPad.Automation.dropTrack(p, trackId);
     return true;
+  },
+
+  // --- Group buses (both kinds of projects) ----------------------------
+  // A bus is a mixer channel that tracks can be sent to instead of the master
+  // ("Drums", "Guitars"…): one fader + one effect chain for the whole group.
+  // It has the same mixer fields as a track (volume, pan, mute, fx), type "bus".
+
+  MAX_BUSES: 8,
+
+  buses(p) {
+    if (!Array.isArray(p.buses)) p.buses = [];
+    return p.buses;
+  },
+
+  bus(p, id) {
+    return this.buses(p).find((b) => b.id === id) || null;
+  },
+
+  addBus(p, name = "Bus") {
+    if (this.buses(p).length >= this.MAX_BUSES) return null;
+    const names = new Set(this.buses(p).map((b) => b.name));
+    let n = name;
+    for (let i = 2; names.has(n); i++) n = `${name} ${i}`;
+    const bus = { id: this.uid("bus"), name: n, type: "bus", volume: 1, pan: 0, mute: false, solo: false, fx: { ...this.TRACK_FX_DEFAULTS } };
+    this.buses(p).push(bus);
+    return bus;
+  },
+
+  renameBus(p, id, name) {
+    const bus = this.bus(p, id), clean = (name || "").trim().slice(0, 30);
+    if (bus && clean) bus.name = clean;
+  },
+
+  deleteBus(p, id) {
+    p.buses = this.buses(p).filter((b) => b.id !== id);
+    p.tracks.forEach((t) => { if (t.bus === id) t.bus = ""; });
+    SoundPad.Automation.dropTrack(p, id);
+  },
+
+  /** Send a track to a bus ("" = straight to the master). */
+  setTrackBus(p, trackId, busId) {
+    const t = this.track(p, trackId);
+    if (t) t.bus = busId && this.bus(p, busId) ? busId : "";
+  },
+
+  /** Clean up buses + each track's bus + automation (used by both kinds' loaders). */
+  normalizeRouting(p) {
+    p.buses = (Array.isArray(p.buses) ? p.buses : []).slice(0, this.MAX_BUSES).map((b) => ({
+      id: b.id || this.uid("bus"),
+      name: (b.name || "Bus").slice(0, 30),
+      type: "bus",
+      volume: b.volume ?? 1,
+      pan: b.pan ?? 0,
+      mute: !!b.mute,
+      solo: false,
+      fx: { ...this.TRACK_FX_DEFAULTS, ...(b.fx && typeof b.fx === "object" ? b.fx : {}), duckSource: "", double: 0, humTime: 0, humVel: 0 },
+    }));
+    const busIds = new Set(p.buses.map((b) => b.id));
+    p.tracks.forEach((t) => { t.bus = busIds.has(t.bus) ? t.bus : ""; });
+    const ids = new Set([...p.tracks.map((t) => t.id), ...busIds]);
+    p.automation = SoundPad.Automation.normalize(p.automation, ids);
+    p.markers = SoundPad.Project.normalizeMarkers(p.markers);
+  },
+
+  // --- Markers (both kinds): named song positions ("Verse", "Chorus"…) ----------
+
+  normalizeMarkers(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((m) => m && Number.isFinite(m.step) && m.step >= 0)
+      .map((m) => ({ id: m.id || this.uid("mrk"), step: Math.round(m.step), name: String(m.name || "Marker").slice(0, 24) }))
+      .sort((a, b) => a.step - b.step);
+  },
+
+  markers(p) {
+    if (!Array.isArray(p.markers)) p.markers = [];
+    return p.markers;
+  },
+
+  addMarker(p, step, name) {
+    const m = { id: this.uid("mrk"), step: Math.max(0, Math.round(step)), name: (name || "Marker").slice(0, 24) };
+    this.markers(p).push(m);
+    p.markers.sort((a, b) => a.step - b.step);
+    return m;
+  },
+
+  removeMarker(p, id) {
+    p.markers = this.markers(p).filter((m) => m.id !== id);
   },
 
   // --- Parts ---------------------------------------------------------
@@ -388,6 +484,7 @@ SoundPad.Project = {
   songEnd(p) {
     let end = 0;
     for (const c of p.timeline.clips) end = Math.max(end, c.start + this.clipLength(p, c));
+    for (const t of p.tracks) for (const c of t.audio || []) end = Math.max(end, SoundPad.Tempo.clipEnd(p, c));
     return end;
   },
 
@@ -465,6 +562,38 @@ SoundPad.Project = {
     part.notes.length = 0;
   },
 
+  /** An audio track's saved clips → valid ones (see js/audio-track.js). */
+  cleanAudio(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((c) => c && typeof c.path === "string" && Number.isFinite(c.start) && c.start >= 0 && c.dur > 0)
+      .map((c) => ({
+        id: c.id || this.uid("aud"), path: c.path, start: Math.round(c.start * 6) / 6,
+        offset: Math.max(0, +c.offset || 0), dur: +c.dur, gain: Number.isFinite(c.gain) ? Math.max(0, Math.min(4, c.gain)) : 1,
+      }));
+  },
+
+  /** A saved note → a valid one (keeps its articulations, see SoundPad.ARTICULATIONS). */
+  cleanNote(n, max) {
+    // Positions / lengths on a 1/6-step lattice: 16ths, 1/32s (½) and triplets (⅔, 4⁄3) are exact.
+    const q = (x) => Math.round(x * 6) / 6;
+    const note = {
+      step: q(n.step),
+      len: Math.max(1 / 6, Math.min(q(n.len || 1), max - q(n.step))),
+      key: n.key,
+      vel: n.vel ?? SoundPad.DEFAULT_VEL,
+    };
+    const a = n.art;
+    if (a && typeof a === "object") {
+      const art = {};
+      if (a.pm) art.pm = true;
+      if (a.vib) art.vib = true;
+      if (a.bend === 1 || a.bend === 2) art.bend = a.bend;
+      if (a.slide === "in" || a.slide === "out") art.slide = a.slide;
+      if (Object.keys(art).length) note.art = art;
+    }
+    return note;
+  },
+
   // --- Loading -------------------------------------------------------
 
   /** Turn a saved record into a valid project (fills missing fields). */
@@ -478,18 +607,14 @@ SoundPad.Project = {
     p.name = p.name || "";
     p.bpm = p.bpm || 120;
     p.swing = this.clampSwing(p.swing);
+    p.meter = SoundPad.Meter.clean(p.meter);
     p.tracks = Array.isArray(p.tracks) ? p.tracks : [];
     p.parts = Array.isArray(p.parts) ? p.parts : [];
 
     p.parts.forEach((part) => {
       part.notes = (part.notes || [])
         .filter((n) => n.step >= 0 && n.step < MAX)
-        .map((n) => ({
-          step: n.step,
-          len: Math.max(1, Math.min(n.len || 1, MAX - n.step)),
-          key: n.key,
-          vel: n.vel ?? SoundPad.DEFAULT_VEL,
-        }));
+        .map((n) => this.cleanNote(n, MAX));
       part.minLength = Math.min(MAX, this._ceilBar(Math.max(0, part.minLength || 0)));
     });
 
@@ -503,6 +628,8 @@ SoundPad.Project = {
       t.mute = !!t.mute;
       t.solo = !!t.solo;
       t.fx = { ...this.TRACK_FX_DEFAULTS, ...(t.fx && typeof t.fx === "object" ? t.fx : {}) };
+      if (t.type === "audio") t.audio = this.cleanAudio(t.audio);
+      else delete t.audio;
     });
     // A sidechain source must be another track that exists.
     p.tracks.forEach((t) => {
@@ -542,6 +669,7 @@ SoundPad.Project = {
         else this.addPart(p, t.id);
       }
     });
+    this.normalizeRouting(p);
     return p;
   },
 };

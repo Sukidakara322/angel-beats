@@ -86,9 +86,9 @@ SoundPad.VelocityLane = class VelocityLane {
     g.stroke();
 
     // Beat separators.
-    for (let s = 4; s < this.steps; s += 4) {
+    for (let s = SoundPad.Meter.beat; s < this.steps; s += SoundPad.Meter.beat) {
       const { x } = this.columnRect(s);
-      g.fillStyle = s % 16 === 0 ? "#39424f" : "#222932";
+      g.fillStyle = s % SoundPad.Meter.bar === 0 ? "#39424f" : "#222932";
       g.fillRect(Math.round(x) - 1, 0, 1, H);
     }
 
@@ -110,19 +110,20 @@ SoundPad.VelocityLane = class VelocityLane {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (x < this.clipLeft) return;
-    // Nearest column (so dragging across gaps between cells still works).
-    let step = -1, best = Infinity;
-    for (let s = 0; s < this.steps; s++) {
-      const c = this.columnRect(s);
-      const d = Math.abs(x - (c.x + c.w / 2));
-      if (d < best) { best = d; step = s; }
-    }
-    const first = this.columnRect(0), last = this.columnRect(this.steps - 1);
-    if (step < 0 || x < first.x - 4 || x > last.x + last.w + 4) return;
+    // The nearest note start (notes can start between 16ths: triplets, 1/32s); within a column's width.
+    const notes = this.getNotes();
+    let step = null, best = Infinity;
+    notes.forEach((n) => {
+      const c = this.columnRect(n.step);
+      const d = Math.abs(x - (c.x + Math.min(c.w, this.columnRect(1).x - this.columnRect(0).x) / 2));
+      if (d < best) { best = d; step = n.step; }
+    });
+    const cw = Math.abs(this.columnRect(1).x - this.columnRect(0).x);
+    if (step === null || best > Math.max(6, cw)) return;
     const v = 1 - (y - this.PAD) / (this.H - this.PAD * 2);
     const vel = Math.round(Math.min(1, Math.max(0.05, v)) * 100) / 100;
     let changed = false;
-    this.getNotes().forEach((n) => {
+    notes.forEach((n) => {
       if (n.step === step && n.vel !== vel) { n.vel = vel; changed = true; }
     });
     if (changed) {

@@ -128,8 +128,8 @@ SoundPad.DrumView = class DrumView {
       for (let i = 0; i < this.STEPS; i++) {
         const cell = document.createElement("div");
         let cls = "cell";
-        if (i % 4 === 0) cls += " beat";
-        if (i % 16 === 0 && i !== 0) cls += " bar";
+        if (i % SoundPad.Meter.beat === 0) cls += " beat";
+        if (i % SoundPad.Meter.bar === 0 && i !== 0) cls += " bar";
         cell.className = cls;
         cell.addEventListener("mousedown", (e) => {
           e.preventDefault();

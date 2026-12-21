@@ -24,6 +24,8 @@
  *   drag a selected note → move the whole selection (time and pitch)
  *   Shift + ↑/↓ → transpose the selection a semitone (Ctrl + Shift: an octave)
  *   Shift + ←/→ → nudge it a 16th (Ctrl + Shift: a beat)
+ *   Technique buttons (guitar / bass / sampler lines): PM, Bend ½ / 1, Vibrato, Slide in / out
+ *   on the selected notes (P = palm mute) — shown as marks on the notes when zoomed in
  *   Ctrl + C / X / V / D → copy / cut / paste / duplicate · Delete → delete · Esc → deselect
  *   Paste goes right after the selected block (the box you drew, silence included —
  *   or the notes rounded out to beats), so pressing Ctrl + V again keeps extending
@@ -58,7 +60,8 @@ SoundPad.LinesView = class LinesView {
    * @param {function} o.onAddLine()  open the "add line" menu
    * @param {function} o.onDeleteLine(id)
    */
-  constructor({ root, project, tracks, engine, player, preview, onAddLine, onDeleteLine }) {
+  constructor({ root, project, tracks, engine, player, preview, onAddLine, onDeleteLine, onConvert }) {
+    this.onConvert = onConvert || (() => {});
     this.root = root;
     this.project = project;
     this.tracks = tracks;
@@ -86,12 +89,16 @@ SoundPad.LinesView = class LinesView {
     const rz = this.ROW_ZOOMS.indexOf(pr.rowZoom);
     this.rowZoomIdx = rz >= 0 ? rz : 0;
     this.scrollX = pr.scrollX || 0;
+    // Note grid (in steps): 1/16, 1/32, 1/16 triplet, 1/8 triplet.
+    this.GRIDS = [[1, "1/16"], [1 / 2, "1/32"], [2 / 3, "1/16 triplet"], [4 / 3, "1/8 triplet"]];
+    this.grid = this.GRIDS.some(([g]) => g === pr.grid) ? pr.grid : 1;
+    this.lastLen = this.grid;
     this.selectedId = this.tracks.some((rt) => rt.track.id === pr.selected) ? pr.selected : this.tracks[0]?.track.id;
 
     this.W = 0;
     this.rows = [];          // per line: { rt, el, canvas, g, vbar, vbarInner, keys, rowH, scrollY, base, velKey, … }
     this.playStep = -1;
-    this.lastLen = 1;        // new notes use the length you last drew / resized
+    this.lastLen = this.grid;   // new notes use the length you last drew / resized (one grid cell at first)
     this.drag = null;
     this.vel = null;
     this._lastLength = SoundPad.Lines.length(project);
@@ -120,7 +127,7 @@ SoundPad.LinesView = class LinesView {
     pr.rowZoom = this.ROW_ZOOMS[this.rowZoomIdx];
     pr.scrollX = this.scrollX;
     pr.selected = this.selectedId;
-    try { localStorage.setItem("soundpad.linesView", JSON.stringify({ zoom: pr.zoom, rowZoom: pr.rowZoom })); } catch { /* storage blocked */ }
+    try { localStorage.setItem("soundpad.linesView", JSON.stringify({ zoom: pr.zoom, rowZoom: pr.rowZoom, autoOpen: pr.autoOpen })); } catch { /* storage blocked */ }
   }
 
   // --- Build ---------------------------------------------------------
@@ -145,7 +152,16 @@ SoundPad.LinesView = class LinesView {
               <span class="zoom-val" data-role="rowVal"></span>
               <button class="tbtn small" data-act="rowsIn">+</button>
             </div>
+            <label class="mini-ctrl" title="Note grid: where clicks put notes and how long new notes are (triplets for shuffles, 1/32 for fast fills)">Grid
+              <select data-role="grid"></select>
+            </label>
             <button class="tbtn small" data-act="fit" title="Zoom to show the whole song">Fit song</button>
+            <div class="zoom" title="Arrange the whole song (every line, automation and marker moves together)">
+              <button class="tbtn small" data-act="marker" title="Add a marker (Intro, Verse, Chorus…) — also: double-click the ruler. Click a marker to loop its section, right-click to rename / delete">+ Marker</button>
+              <button class="tbtn small" data-act="insBars" title="Insert empty bars (everything after them moves right)">+ Bars</button>
+              <button class="tbtn small" data-act="delBars" title="Delete bars (everything after them moves left)">− Bars</button>
+              <button class="tbtn small" data-act="toPatterns" title="Make a Patterns project from this song: each section of each line becomes a part, repeats share one part">→ Patterns</button>
+            </div>
             <div class="loop-ctrl" title="Loop a part of the song: playback repeats from → to. Drag on the ruler to draw it, its edges to resize, its middle to move it.">
               <button class="tbtn small loop-toggle" data-act="loop" title="Loop on / off (L) — the region is kept while off">⟲ Loop</button>
               <label>from <input class="loop-in" data-role="loopFrom" placeholder="1" spellcheck="false" title="Where the loop starts: bar, or bar.beat (3.2), or bar.beat.step"></label>
@@ -168,6 +184,7 @@ SoundPad.LinesView = class LinesView {
             <button class="tbtn small" data-act="dup" title="Copy + paste right after it, in one go (Ctrl + D)">Duplicate</button>
             <button class="tbtn small danger" data-act="del" title="Delete the selected notes (Delete)">Delete</button>
           </div>
+          <div class="ln-eb-btns ln-art" data-role="artBtns" title="Playing techniques for the selected notes (guitar, bass, sampler)"></div>
           <span class="ln-clip-info" data-role="clipInfo"></span>
         </div>
         <div class="ln-stack" data-role="stack">
@@ -181,6 +198,15 @@ SoundPad.LinesView = class LinesView {
             <div class="ln-grid ln-vel-row" data-role="velRow">
               <div class="ln-vel-label">Velocity<b data-role="velName"></b></div>
               <div class="ln-cell"><canvas class="vel-lane" data-role="vel"></canvas></div>
+              <div></div>
+            </div>
+            <div class="ln-grid ln-auto-row" data-role="autoRow">
+              <div class="auto-label">
+                <button class="tbtn small auto-toggle" data-act="autoToggle" title="Show / hide the automation lane — values that change over the song (fades, filter sweeps, pans…)">Automation</button>
+                <select class="auto-sel" data-role="autoSel" title="What the lane changes (● = has points)"></select>
+                <button class="tbtn small" data-act="autoClear" title="Remove every point of this lane">✕</button>
+              </div>
+              <div class="ln-cell"><canvas class="auto-lane" data-role="auto"></canvas></div>
               <div></div>
             </div>
             <div class="ln-grid ln-hbar-row">
@@ -224,6 +250,25 @@ SoundPad.LinesView = class LinesView {
     });
     this.vel.H = 44;
 
+    // Automation lane (pinned under the velocity strip): the selected line's volume / pan /
+    // filters / sends, or the master volume.
+    this.autoRow = q("autoRow");
+    this.autoSel = q("autoSel");
+    this.auto = new SoundPad.AutomationLane(q("auto"), {
+      project: this.project,
+      target: () => this._autoTarget(),
+      x: (s) => this._x(s),
+      toStep: (px) => (px - this.LABEL_W + this.scrollX) / this.pps,
+      clipLeft: this.LABEL_W,
+      snap: () => (this.pps >= 10 ? 1 : 4),
+      maxStep: () => this.L.MAX_STEPS,
+      onChange: () => this._renderAutoSel(),
+    });
+    this.autoSel.addEventListener("change", () => {
+      SoundPad.LinesView.prefs.autoParam = this.autoSel.value;
+      this.auto.draw();
+    });
+
     const act = (name, fn) => this.root.querySelector(`[data-act="${name}"]`).addEventListener("click", fn);
     act("add", (e) => { e.stopPropagation(); this.onAddLine(); });
     act("zoomIn", () => this.zoom(1));
@@ -236,12 +281,59 @@ SoundPad.LinesView = class LinesView {
     act("paste", () => this.paste());
     act("dup", () => this.duplicate());
     act("del", () => this.deleteSelection());
+    act("autoToggle", () => {
+      const pr = SoundPad.LinesView.prefs;
+      pr.autoOpen = !pr.autoOpen;
+      this._savePrefs();
+      this._renderAutoSel();
+      this._resize();
+    });
+    act("autoClear", () => {
+      const lane = SoundPad.Automation.lane(this.project, this._autoTarget());
+      if (!lane || !lane.points.length) return;
+      if (!confirm(`Remove the ${lane.points.length} automation point(s) of this lane?`)) return;
+      SoundPad.Automation.removeLane(this.project, this._autoTarget());
+      this._renderAutoSel();
+      this.auto.draw();
+    });
+    // Articulation toggles (shown for lines whose instrument plays them).
+    this.artEl = q("artBtns");
+    SoundPad.ARTICULATIONS.forEach((a) => {
+      const b = document.createElement("button");
+      b.className = "tbtn small art-btn";
+      b.dataset.art = a.id;
+      b.textContent = a.label;
+      b.title = `${a.title} — on / off for the selected notes`;
+      b.addEventListener("click", () => this.toggleArt(a.id));
+      this.artEl.appendChild(b);
+    });
     this.selInfoEl = q("selInfo");
     this.clipInfoEl = q("clipInfo");
     this.zoomValEl = q("zoomVal");
     this.rowValEl = q("rowVal");
     this._renderZoom();
     act("fit", () => this.fitSong());
+    const gridSel = q("grid");
+    this.GRIDS.forEach(([g, label]) => {
+      const o = document.createElement("option");
+      o.value = String(g);
+      o.textContent = label;
+      gridSel.appendChild(o);
+    });
+    gridSel.value = String(this.grid);
+    gridSel.addEventListener("change", () => {
+      this.grid = this.GRIDS.find(([g]) => String(g) === gridSel.value)[0];
+      SoundPad.LinesView.prefs.grid = this.grid;
+      this.lastLen = this.grid;
+      this._drawAll();
+    });
+    act("marker", () => {
+      const lp = this.project.loop;
+      this.addMarker(lp ? lp.start : Math.floor(this.scrollX / this.pps / SoundPad.Meter.bar) * SoundPad.Meter.bar);
+    });
+    act("insBars", () => this._insertBars());
+    act("delBars", () => this._deleteBars());
+    act("toPatterns", () => this.onConvert());
     // Loop: on/off + typed start / end.
     this.loopBtn = this.root.querySelector('[data-act="loop"]');
     this.loopBtn.addEventListener("click", () => this.toggleLoop());
@@ -262,6 +354,16 @@ SoundPad.LinesView = class LinesView {
     r.addEventListener("pointerup", () => this._rulerUp());
     r.addEventListener("pointercancel", () => this._rulerUp());
     r.addEventListener("wheel", (e) => this._onWheel(e, null), { passive: false });
+    r.addEventListener("dblclick", (e) => {
+      if (this._rulerX(e) < this.LABEL_W || this._markerAt(e)) return;
+      this.addMarker(Math.max(0, Math.floor(this._rulerRaw(e))));
+    });
+    r.addEventListener("contextmenu", (e) => {
+      const mk = this._markerAt(e);
+      if (!mk) return;
+      e.preventDefault();
+      this._editMarker(mk);
+    });
     this.hbar.addEventListener("scroll", () => {
       this.scrollX = this.hbar.scrollLeft;
       SoundPad.LinesView.prefs.scrollX = this.scrollX;
@@ -276,6 +378,7 @@ SoundPad.LinesView = class LinesView {
   /** Full refresh (when the tab is shown, or after lines changed). */
   render() {
     this._buildRows();
+    this._renderAutoSel();
     this._renderDetail();
     this._resize();
     this._renderStatus();
@@ -287,8 +390,9 @@ SoundPad.LinesView = class LinesView {
     return SoundPad.PART_COLORS[i % SoundPad.PART_COLORS.length];
   }
 
-  /** Rows of a line, top → bottom: drum ids, or MIDI numbers high → low. */
+  /** Rows of a line, top → bottom: drum ids, or MIDI numbers high → low (an audio line: one lane). */
   _keysOf(rt) {
+    if (rt.track.type === "audio") return ["audio"];
     if (rt.instrument.drums) return rt.instrument.drums.map((d) => d.id);
     const def = SoundPad.Instruments.get(rt.track.type);
     const o = def.editorOptions ? def.editorOptions(rt.track) : {};
@@ -315,6 +419,7 @@ SoundPad.LinesView = class LinesView {
       const keys = this._keysOf(rt);
       const row = {
         rt, drums, keys,
+        audio: track.type === "audio",
         color: this._lineColor(i),
         rowH: this._rowH(drums),
         scrollY: pr.scrollY[track.id] ?? null,
@@ -388,6 +493,22 @@ SoundPad.LinesView = class LinesView {
   }
 
   _renderKeysHint(row) {
+    if (row.audio) {
+      // An audio line: recording / import tools instead of the keyboard hint.
+      const rec = SoundPad.audioRec;
+      const armed = rec && rec.armedId === row.rt.track.id;
+      row.keysEl.innerHTML = `
+        <button class="ms arm${armed ? " on" : ""}" data-a="arm" title="Arm: with ● REC on, pressing play records your mic / audio interface into this line">● Arm</button>
+        <button class="ms" data-a="import" title="Import an audio file (vocals, a guitar take, a loop…) — placed at the loop start or bar 1">Import…</button>
+        <button class="ms${rec && rec.monitoring ? " on" : ""}" data-a="monitor" title="Hear your input through this line's effects while armed (use headphones)">🎧</button>
+        <button class="ms" data-a="settings" title="Recording latency compensation">⚙</button>`;
+      const on = (a, fn) => row.keysEl.querySelector(`[data-a="${a}"]`).addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+      on("arm", async () => { if (rec) { await rec.toggleArm(row.rt.track.id); this.rows.forEach((r) => r.audio && this._renderKeysHint(r)); } });
+      on("import", () => this._importAudio(row));
+      on("monitor", () => { if (rec) { rec.toggleMonitor(); this._renderKeysHint(row); } });
+      on("settings", () => rec && rec.settings());
+      return;
+    }
     if (row.drums) {
       row.keysEl.textContent = "Keys: the letter of each drum";
     } else {
@@ -418,6 +539,7 @@ SoundPad.LinesView = class LinesView {
     c.addEventListener("pointerup", () => this._onUp(row));
     c.addEventListener("pointercancel", () => this._onUp(row));
     c.addEventListener("contextmenu", (e) => e.preventDefault());
+    c.addEventListener("dblclick", (e) => { if (row.audio) this._audioClipGain(row, e); });
     c.addEventListener("wheel", (e) => this._onWheel(e, row), { passive: false });
     row.vbar.addEventListener("scroll", () => {
       row.scrollY = row.vbar.scrollTop;
@@ -434,6 +556,10 @@ SoundPad.LinesView = class LinesView {
       if (size === "min") {
         row.visRows = 0;
         row.h = this.MIN_H;
+      } else if (row.audio) {
+        row.visRows = 1;
+        row.h = { s: 56, m: 84, l: 130 }[size] || 84;
+        row.rowH = row.h;
       } else {
         row.visRows = Math.min(row.keys.length, this.ROWS[size] || this.ROWS.m);
         row.h = row.visRows * row.rowH;
@@ -451,7 +577,7 @@ SoundPad.LinesView = class LinesView {
   }
 
   _initialScrollY(row) {
-    if (row.drums) return 0;
+    if (row.drums || row.audio) return 0;
     const notes = row.rt.track.notes;
     let mid;
     if (notes.length) {
@@ -465,7 +591,7 @@ SoundPad.LinesView = class LinesView {
   }
 
   _clampBase(row) {
-    if (row.drums) return;
+    if (row.drums || row.audio) return;
     const low = row.keys[row.keys.length - 1], high = row.keys[0];
     row.base = Math.min(high - 12, Math.max(low, row.base));
   }
@@ -495,6 +621,9 @@ SoundPad.LinesView = class LinesView {
       if (row.drums) this._drawRow(row);        // its velocity-drum label is highlighted only when selected
     });
     this._updateVelocity();
+    this._renderAutoSel();
+    if (this.auto) this.auto.draw();
+    this._renderSel();
     this._renderDetail();
   }
 
@@ -566,6 +695,48 @@ SoundPad.LinesView = class LinesView {
     this.vel.draw();
   }
 
+  // --- Automation strip --------------------------------------------------
+
+  /** The lane shown: the selected line's param, or "master:volume". */
+  _autoTarget() {
+    const A = SoundPad.Automation, param = SoundPad.LinesView.prefs.autoParam;
+    if (param === "master") return A.MASTER;
+    if (param === "tempo") return A.TEMPO;
+    const track = this.selectedRow && this.selectedRow.rt.track;
+    if (param && param.startsWith("p.") && A.instrumentSpec(track, param)) return A.target(this.selectedId, param);
+    return A.target(this.selectedId, A.TRACK_PARAMS.includes(param) ? param : "volume");
+  }
+
+  /** The lane picker (● marks lanes with points) + open / closed state. */
+  _renderAutoSel() {
+    if (!this.autoSel) return;
+    const A = SoundPad.Automation, pr = SoundPad.LinesView.prefs, row = this.selectedRow;
+    const has = (t) => { const l = A.lane(this.project, t); return l && l.points.length ? "● " : ""; };
+    const name = row ? row.rt.track.name : "";
+    this.autoSel.innerHTML = "";
+    const add = (value, target, text) => {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = `${has(target)}${text}`;
+      this.autoSel.appendChild(o);
+    };
+    A.TRACK_PARAMS.forEach((param) => add(param, A.target(this.selectedId, param), `${name} · ${A.PARAMS[param].label}`));
+    // The line's own sound controls (amp drive, tone, sampler filter…).
+    A.instrumentParams(row && row.rt.track).forEach(([param, label]) =>
+      add(param, A.target(this.selectedId, param), `${name} · Sound: ${label}`));
+    add("master", A.MASTER, "Master · Volume");
+    add("tempo", A.TEMPO, "Song · Tempo (BPM changes)");
+    const t = this._autoTarget();
+    this.autoSel.value = t === A.MASTER ? "master" : t === A.TEMPO ? "tempo" : A.parse(t).param;
+    const open = !!pr.autoOpen;
+    this.autoRow.classList.toggle("closed", !open);
+    this.root.querySelector('[data-act="autoToggle"]').textContent = open ? "Automation ▾" : "Automation ▸";
+    // How many lanes have points anywhere (so a closed strip still tells you).
+    const n = A.lanes(this.project).filter((l) => l.points.length).length;
+    this.root.querySelector('[data-act="autoToggle"]').title =
+      `${n} automation lane${n === 1 ? "" : "s"} in this song · click to ${open ? "hide" : "show"} the lane`;
+  }
+
   // --- Sound controls of the selected line ---------------------------
 
   _renderDetail() {
@@ -623,6 +794,10 @@ SoundPad.LinesView = class LinesView {
     this.rows.forEach((row) => size(row.canvas, row.h));
     this.hbar.style.width = w + "px";
     if (this.vel) this.vel.resize(w);
+    if (this.auto) {
+      if (SoundPad.LinesView.prefs.autoOpen) this.auto.resize(w);
+      else { this.auto.canvas.style.height = "0px"; this.auto.W = 0; }
+    }
     // Where the lines' canvases start inside the stack (for the playhead overlay).
     this.bodyLeft = this.rulerCell.getBoundingClientRect().left - this.stackEl.getBoundingClientRect().left;
     this._layout();
@@ -740,7 +915,7 @@ SoundPad.LinesView = class LinesView {
       const steps = loop.end - loop.start;
       const bars = steps / L.BAR;
       len = Number.isInteger(bars) ? `${bars} bar${bars === 1 ? "" : "s"}`
-        : steps % 4 === 0 ? `${steps / 4} beats` : `${steps} steps`;
+        : steps % SoundPad.Meter.beat === 0 ? `${steps / SoundPad.Meter.beat} beats` : `${steps} steps`;
     }
     this.loopLenEl.textContent = len;
   }
@@ -773,8 +948,7 @@ SoundPad.LinesView = class LinesView {
   }
 
   _fmt(step) {
-    const bar = Math.floor(step / 16) + 1, beat = Math.floor((step % 16) / 4) + 1, st = step % 4;
-    return st ? `${bar}.${beat}.${st + 1}` : beat > 1 ? `${bar}.${beat}` : `${bar}`;
+    return this.L.fmtPos(step);
   }
 
   // --- Drawing -------------------------------------------------------
@@ -787,6 +961,7 @@ SoundPad.LinesView = class LinesView {
     this._drawRuler();
     this.rows.forEach((row) => this._drawRow(row));
     if (this.vel) this.vel.draw();
+    if (this.auto) this.auto.draw();
     this._placePlayhead();
   }
 
@@ -796,12 +971,23 @@ SoundPad.LinesView = class LinesView {
     const first = Math.max(0, Math.floor(this.scrollX / pps));
     const last = Math.ceil((this.scrollX + W - this.LABEL_W) / pps);
     for (let s = first; s <= last; s++) {
-      const isBar = s % 16 === 0, isBeat = s % 4 === 0;
-      if (!isBar && !(isBeat && pps * 4 >= 10) && pps < 8) continue;
+      const isBar = s % SoundPad.Meter.bar === 0, isBeat = s % SoundPad.Meter.beat === 0;
+      if (!isBar && !(isBeat && pps * SoundPad.Meter.beat >= 10) && pps < 8) continue;
       const x = Math.round(this._x(s));
       if (x < this.LABEL_W) continue;
       g.fillStyle = isBar ? "#3a4452" : isBeat ? "#262d37" : "#1c222a";
       g.fillRect(x, top, 1, h);
+    }
+    // A finer / triplet grid: its own faint lines when there's room.
+    const gr = this.grid;
+    if (gr !== 1 && pps * gr >= 6) {
+      g.fillStyle = "rgba(199, 155, 255, 0.16)";
+      for (let k = Math.floor(first / gr); k * gr <= last; k++) {
+        const s = k * gr;
+        if (Math.abs(s - Math.round(s)) < 1e-6) continue;
+        const x = Math.round(this._x(s));
+        if (x >= this.LABEL_W) g.fillRect(x, top, 1, h);
+      }
     }
   }
 
@@ -816,19 +1002,20 @@ SoundPad.LinesView = class LinesView {
 
     const first = Math.max(0, Math.floor(this.scrollX / pps));
     const last = Math.ceil((this.scrollX + W - LW) / pps);
-    const barPx = 16 * pps;
+    const barPx = SoundPad.Meter.bar * pps;
     const need = Math.ceil(34 / barPx);
     const labelEvery = [1, 2, 4, 8, 16, 32].find((n) => n >= need) || 32;
     g.font = "600 11px Segoe UI, system-ui, sans-serif";
     g.textBaseline = "middle";
     // Zoomed in: beats get numbers ("3.2") and single steps get ticks.
-    const beatLabels = pps * 4 >= 44, stepTicks = pps >= 16;
-    const every = stepTicks ? 1 : 4;
+    const beatLabels = pps * SoundPad.Meter.beat >= 44, stepTicks = pps >= 16;
+    const BR = SoundPad.Meter.bar, BT = SoundPad.Meter.beat;
+    const every = stepTicks ? 1 : BT;
     for (let s = first - (first % every); s <= last; s += every) {
       const x = Math.round(this._x(s));
       if (x < LW) continue;
-      if (s % 16 === 0) {
-        const bar = s / 16;
+      if (s % BR === 0) {
+        const bar = s / BR;
         g.fillStyle = "#39424f";
         g.fillRect(x, bar % labelEvery === 0 ? 6 : 16, 1, H);
         if (bar % labelEvery === 0) {
@@ -836,14 +1023,14 @@ SoundPad.LinesView = class LinesView {
           g.font = "600 11px Segoe UI, system-ui, sans-serif";
           g.fillText(String(bar + 1), x + 4, H / 2 - 1);
         }
-      } else if (s % 4 === 0) {
-        if (pps * 4 < 10) continue;
+      } else if (s % BT === 0) {
+        if (pps * BT < 10) continue;
         g.fillStyle = "#2f3844";
         g.fillRect(x, beatLabels ? 12 : H - 6, 1, beatLabels ? H - 12 : 6);
         if (beatLabels) {
           g.fillStyle = "#5f6977";
           g.font = "10px Segoe UI, system-ui, sans-serif";
-          g.fillText(`${Math.floor(s / 16) + 1}.${(s % 16) / 4 + 1}`, x + 4, H / 2 - 1);
+          g.fillText(`${Math.floor(s / BR) + 1}.${(s % BR) / BT + 1}`, x + 4, H / 2 - 1);
         }
       } else {
         g.fillStyle = "#262d37";
@@ -880,8 +1067,123 @@ SoundPad.LinesView = class LinesView {
       handle(rx, "end");
       g.restore();
     }
+    // Markers: a flag with the section's name (click it = loop that section).
+    this._markerRects = [];
+    g.save();
+    g.beginPath();
+    g.rect(LW, 0, W - LW, H);
+    g.clip();
+    g.font = "600 10px Segoe UI, system-ui, sans-serif";
+    g.textBaseline = "middle";
+    this.P.markers(p).forEach((m) => {
+      const x = Math.round(this._x(m.step));
+      if (x > W) return;
+      const tw = g.measureText(m.name).width + 8;
+      if (x + tw < LW) return;
+      g.fillStyle = "#ffd166";
+      g.fillRect(x, 0, 2, H);
+      g.fillStyle = "rgba(255, 209, 102, 0.92)";
+      g.fillRect(x + 2, 0, tw, 13);
+      g.fillStyle = "#1a1405";
+      g.fillText(m.name, x + 6, 7);
+      this._markerRects.push({ m, x0: x - 2, x1: x + 2 + tw });
+    });
+    g.restore();
     g.fillStyle = "#2a323d";
     g.fillRect(LW, H - 1, W - LW, 1);
+  }
+
+  // --- Markers ------------------------------------------------------------
+
+  /** The marker flag under a ruler pointer event, or null. */
+  _markerAt(e) {
+    const r = this.ruler.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (y > 14 || !this._markerRects) return null;
+    const hit = this._markerRects.find((k) => x >= k.x0 && x <= k.x1);
+    return hit ? hit.m : null;
+  }
+
+  // --- Insert / delete bars ---------------------------------------------------
+
+  _askBar(text, def) {
+    const v = prompt(text, String(def));
+    if (v === null) return null;
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n >= 1 ? n : null;
+  }
+
+  _insertBars() {
+    const lp = this.project.loop;
+    const at = this._askBar("Insert empty bars before bar…", lp ? Math.floor(lp.start / SoundPad.Meter.bar) + 1 : 1);
+    if (at === null) return;
+    const n = this._askBar("How many bars?", 4);
+    if (n === null) return;
+    SoundPad.Arrange.insertBars(this.project, at - 1, n);
+    this._arranged(`Inserted ${n} bar${n === 1 ? "" : "s"} before bar ${at}`);
+  }
+
+  _deleteBars() {
+    const lp = this.project.loop;
+    let from, n;
+    const BR = SoundPad.Meter.bar;
+    if (lp && lp.start % BR === 0 && lp.end % BR === 0 &&
+        confirm(`Delete bars ${lp.start / BR + 1}–${lp.end / BR} (the loop region) with everything in them?`)) {
+      from = lp.start / BR + 1;
+      n = (lp.end - lp.start) / BR;
+    } else {
+      from = this._askBar("Delete bars starting at bar…", 1);
+      if (from === null) return;
+      n = this._askBar("How many bars?", 1);
+      if (n === null) return;
+    }
+    SoundPad.Arrange.deleteBars(this.project, from - 1, n);
+    this._arranged(`Deleted ${n} bar${n === 1 ? "" : "s"} from bar ${from}`);
+  }
+
+  _arranged(text) {
+    this.clearSelection();
+    this.player.sync();
+    this._renderLoop();
+    this._renderAutoSel();
+    this._layout();
+    this._drawAll();
+    this._renderStatus();
+    this.statusEl.textContent = text;
+  }
+
+  /** Loop the section that starts at marker `m` (up to the next marker or the song's end). */
+  loopMarker(m) {
+    const marks = this.P.markers(this.project);
+    const next = marks.find((x) => x.step > m.step);
+    const end = next ? next.step : Math.max(this.L.length(this.project), m.step + SoundPad.Meter.bar);
+    this.L.setLoop(this.project, m.step, end);
+    this.L.setLoopOn(this.project, true);
+    this._afterLoopChange();
+  }
+
+  _afterLoopChange() {
+    this.player.sync();
+    this._renderLoop();
+    this._layout();
+    this._drawAll();
+    this._renderStatus();
+  }
+
+  /** Add a marker at a bar (asks for its name). */
+  addMarker(step) {
+    const name = prompt(`Marker at bar ${Math.floor(step / SoundPad.Meter.bar) + 1} — name it (Intro, Verse, Chorus…)`, "Verse");
+    if (name === null || !name.trim()) return;
+    this.P.addMarker(this.project, Math.floor(step / SoundPad.Meter.bar) * SoundPad.Meter.bar, name.trim());
+    this._drawRuler();
+  }
+
+  _editMarker(m) {
+    const name = prompt("Rename the marker (empty = delete it)", m.name);
+    if (name === null) return;
+    if (!name.trim()) this.P.removeMarker(this.project, m.id);
+    else m.name = name.trim().slice(0, 24);
+    this._drawRuler();
   }
 
   _drawRow(row) {
@@ -890,6 +1192,7 @@ SoundPad.LinesView = class LinesView {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     if (row.rt.track.size === "min") this._drawOverview(row);
+    else if (row.audio) this._drawAudio(row);
     else this._drawRoll(row);
 
     // Past the song end, or (looping) the loop region.
@@ -966,7 +1269,7 @@ SoundPad.LinesView = class LinesView {
       if (i > lastRow) { below++; continue; }
       const x = this._x(n.step) + 1;
       // A drum hit fills its whole step cell (a note: its whole length).
-      const w = Math.max(3, (row.drums ? 1 : n.len) * pps - 2);
+      const w = Math.max(3, (row.drums ? (Number.isInteger(n.step) ? Math.min(1, this.grid) : Math.min(2 / 3, this.grid)) : n.len) * pps - 2);
       if (x + w < LW || x > W) continue;
       const y = yOf(i) + 1, h = RH - 3;
       const picked = selHere && this.sel.notes.has(n);
@@ -995,8 +1298,17 @@ SoundPad.LinesView = class LinesView {
         g.fillStyle = "#0e1116";
         g.font = `600 ${Math.min(13, h - 2)}px Segoe UI, system-ui, sans-serif`;
         g.textBaseline = "middle";
-        g.fillText(SoundPad.midiName(n.key), Math.max(LW, x) + 4, y + h / 2 + 0.5);
+        const marks = SoundPad.artMarks(n.art);     // articulations: "PM ↗1 ~"
+        g.fillText(SoundPad.midiName(n.key) + (marks ? `  ${marks}` : ""), Math.max(LW, x) + 4, y + h / 2 + 0.5);
         g.restore();
+      } else if (n.art && w >= 4) {               // too small for text: a corner tick says "has articulations"
+        g.fillStyle = "#ffffff";
+        g.beginPath();
+        g.moveTo(x + w, y);
+        g.lineTo(x + w - Math.min(6, w), y);
+        g.lineTo(x + w, y + Math.min(6, h));
+        g.closePath();
+        g.fill();
       }
     }
 
@@ -1123,7 +1435,8 @@ SoundPad.LinesView = class LinesView {
     if (this.sel.region) return this.sel.region;
     const start = Math.min(...notes.map((n) => n.step));
     const end = Math.max(...notes.map((n) => n.step + n.len));
-    return { start: Math.floor(start / 4) * 4, end: Math.max(Math.ceil(end / 4) * 4, Math.floor(start / 4) * 4 + 4) };
+    const bt = SoundPad.Meter.beat;
+    return { start: Math.floor(start / bt) * bt, end: Math.max(Math.ceil(end / bt) * bt, Math.floor(start / bt) * bt + bt) };
   }
 
   /** Ctrl + A: every note of the selected line (the block = bar 1 → its last bar). */
@@ -1145,7 +1458,7 @@ SoundPad.LinesView = class LinesView {
       from: row.rt.track.name,
       start: region.start,
       span: region.end - region.start,
-      notes: notes.map((n) => ({ d: n.step - region.start, key: n.key, len: n.len, vel: n.vel })),
+      notes: notes.map((n) => ({ d: n.step - region.start, key: n.key, len: n.len, vel: n.vel, ...(n.art ? { art: { ...n.art } } : {}) })),
       next: { [row.rt.track.id]: region.end },     // per line: where the next paste goes
     };
     this._renderSel();
@@ -1163,7 +1476,7 @@ SoundPad.LinesView = class LinesView {
    */
   paste() {
     const cb = this.clipboard, row = this.selectedRow;
-    if (!cb || !row) return;
+    if (!cb || !row || row.audio) return;
     if (cb.drums !== row.drums) {
       this.selInfoEl.textContent = cb.drums ? "Drum hits can only be pasted into a drum line" : "Notes can't be pasted into a drum line";
       return;
@@ -1175,7 +1488,7 @@ SoundPad.LinesView = class LinesView {
     const keys = new Set(row.keys);
     const fresh = cb.notes
       .filter((n) => keys.has(n.key) && at + n.d < MAX)
-      .map((n) => ({ step: at + n.d, key: n.key, len: Math.min(n.len, MAX - at - n.d), vel: n.vel }));
+      .map((n) => ({ step: at + n.d, key: n.key, len: Math.min(n.len, MAX - at - n.d), vel: n.vel, ...(n.art ? { art: { ...n.art } } : {}) }));
     // Pasted notes replace notes that start on the same step + pitch.
     const taken = new Set(fresh.map((n) => n.step + "|" + n.key));
     row.rt.track.notes = row.rt.track.notes.filter((n) => !taken.has(n.step + "|" + n.key)).concat(fresh);
@@ -1202,11 +1515,51 @@ SoundPad.LinesView = class LinesView {
     this._edited(row, true);
   }
 
+  /** Lines whose instrument plays articulations (palm mute, bends, vibrato, slides). */
+  _artLine(row) {
+    return !!row && !row.drums && ["guitar", "bass-guitar", "sampler"].includes(row.rt.track.type);
+  }
+
+  /**
+   * Switch an articulation on the selected notes: on for all of them, or —
+   * if they all have it already — off.
+   */
+  toggleArt(id) {
+    const notes = this._selNotes();
+    const row = this._rowOf(this.sel.trackId);
+    if (!notes.length || !this._artLine(row)) return false;
+    const on = !notes.every((n) => SoundPad.hasArt(n.art, id));
+    notes.forEach((n) => {
+      const a = SoundPad.setArt(n.art, id, on);
+      if (a) n.art = a;
+      else delete n.art;
+    });
+    this._edited(row, true);
+    this._renderSel();
+    if (on) {
+      const n = notes[0];
+      this.engine.init().then(() => row.rt.instrument.trigger(n.key, this.engine.ctx.currentTime + 0.02, Math.max(0.3, n.len * this.engine.secondsPerStep()), n.vel, n.art));
+    }
+    return true;
+  }
+
+  _renderArt(notes, row) {
+    if (!this.artEl) return;
+    const show = this._artLine(this.selectedRow);
+    this.artEl.classList.toggle("hidden", !show);
+    const usable = notes.length > 0 && this._artLine(row);
+    this.artEl.querySelectorAll(".art-btn").forEach((b) => {
+      b.disabled = !usable;
+      b.classList.toggle("on", usable && notes.every((n) => SoundPad.hasArt(n.art, b.dataset.art)));
+    });
+  }
+
   /** The edit bar: what's selected, what's copied, which buttons work. */
   _renderSel() {
     if (!this.selInfoEl) return;
     const notes = this._selNotes();
     const row = this._rowOf(this.sel.trackId);
+    this._renderArt(notes, row);
     const L = this.L, cb = this.clipboard;
     if (notes.length && row) {
       const r = this._selRegion();
@@ -1223,7 +1576,7 @@ SoundPad.LinesView = class LinesView {
     btn("selAll").disabled = !this.selectedRow || !this.selectedRow.rt.track.notes.length;
     if (cb) {
       const bars = cb.span / L.BAR;
-      const span = Number.isInteger(bars) ? `${bars} bar${bars === 1 ? "" : "s"}` : `${cb.span / 4} beats`;
+      const span = Number.isInteger(bars) ? `${bars} bar${bars === 1 ? "" : "s"}` : `${+(cb.span / SoundPad.Meter.beat).toFixed(2)} beats`;
       this.clipInfoEl.textContent = `Copied: ${cb.notes.length} note${cb.notes.length === 1 ? "" : "s"} · ${span} (${cb.from})`;
     } else this.clipInfoEl.textContent = "";
   }
@@ -1233,7 +1586,9 @@ SoundPad.LinesView = class LinesView {
   _hit(e, row) {
     const r = row.canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
-    const raw = Math.floor((x - this.LABEL_W + this.scrollX) / this.pps);
+    // The note grid: 1/16 (1 step), 1/32 (½), 1/16 triplet (⅔), 1/8 triplet (4⁄3).
+    const g = this.grid, fsRaw = (x - this.LABEL_W + this.scrollX) / this.pps;
+    const raw = Math.round(Math.floor(fsRaw / g + 1e-9) * g * 6) / 6;
     const step = Math.min(this.L.MAX_STEPS - 1, Math.max(0, raw));
     const i = Math.min(row.keys.length - 1, Math.max(0, Math.floor((y + row.scrollY) / row.rowH)));
     return {
@@ -1262,8 +1617,142 @@ SoundPad.LinesView = class LinesView {
     return right - x <= Math.max(4, Math.min(9, this.pps * 0.4));
   }
 
+  // --- Audio lines: clips with waveforms ---------------------------------------
+
+  /** x range of an audio clip (start → where its seconds end at the song's tempo). */
+  _clipX(c) {
+    return [this._x(c.start), this._x(SoundPad.Tempo.clipEnd(this.project, c))];
+  }
+
+  _drawAudio(row) {
+    const g = row.g, W = this.W, H = row.h, LW = this.LABEL_W;
+    g.fillStyle = "#141920";
+    g.fillRect(LW, 0, W - LW, H);
+    this._grid(g, 0, H);
+    const clips = row.rt.track.audio || [];
+    let waiting = false;
+    clips.forEach((c) => {
+      const [x0, x1] = this._clipX(c);
+      if (x1 < LW || x0 > W) return;
+      const picked = this.audioSel === c.id;
+      g.save();
+      g.beginPath();
+      g.rect(LW, 0, W - LW, H);
+      g.clip();
+      g.fillStyle = row.color;
+      g.globalAlpha = 0.28;
+      g.fillRect(x0, 2, x1 - x0, H - 4);
+      g.globalAlpha = 1;
+      g.strokeStyle = picked ? "#ffffff" : row.color;
+      g.lineWidth = picked ? 2 : 1;
+      g.strokeRect(x0 + 0.5, 2.5, x1 - x0 - 1, H - 5);
+      g.lineWidth = 1;
+      const ok = SoundPad.AudioPeaks.draw(g, c, Math.max(LW, x0), Math.min(W, x1), 14, H - 18,
+        (s) => x0 + (s / c.dur) * (x1 - x0), row.color);
+      if (!ok) waiting = true;
+      g.fillStyle = "#e6ebf2";
+      g.font = "600 11px Segoe UI, system-ui, sans-serif";
+      g.textBaseline = "top";
+      const gainDb = c.gain && c.gain !== 1 ? `  ${(20 * Math.log10(c.gain)).toFixed(1)} dB` : "";
+      g.fillText(SoundPad.Samples.label(c.path) + gainDb, Math.max(LW, x0) + 5, 3, Math.max(20, x1 - Math.max(LW, x0) - 10));
+      g.restore();
+    });
+    if (waiting && !this._peakRetry) {               // a file still decoding: draw again in a moment
+      this._peakRetry = setTimeout(() => { this._peakRetry = null; this._drawRow(row); }, 300);
+    }
+    // The label area: what this lane is.
+    g.fillStyle = "#11151b";
+    g.fillRect(0, 0, LW, H);
+    g.fillStyle = SoundPad.audioRec && SoundPad.audioRec.armedId === row.rt.track.id ? "#ff5d5d" : "#8a94a3";
+    g.font = "600 11px Segoe UI, system-ui, sans-serif";
+    g.textBaseline = "middle";
+    g.fillText(SoundPad.audioRec && SoundPad.audioRec.armedId === row.rt.track.id ? "● armed" : "audio", 6, H / 2);
+    if (!clips.length) {
+      g.fillStyle = "#6b7684";
+      g.font = "12px Segoe UI, system-ui, sans-serif";
+      g.fillText("Arm + ● REC + ▶ to record here, or Import… an audio file", LW + 10, H / 2);
+    }
+  }
+
+  /** The clip under an x position (the topmost = latest starting). */
+  _clipAtX(row, x) {
+    const clips = (row.rt.track.audio || []).filter((c) => { const [a, b] = this._clipX(c); return x >= a && x <= b; });
+    return clips.sort((a, b) => b.start - a.start)[0] || null;
+  }
+
+  _audioDown(e, row) {
+    const r = row.canvas.getBoundingClientRect(), x = e.clientX - r.left;
+    if (x < this.LABEL_W) return;
+    const clip = this._clipAtX(row, x);
+    this.audioSel = clip ? clip.id : null;
+    if (clip && e.button === 2) {                       // right-click: delete
+      row.rt.track.audio = row.rt.track.audio.filter((c) => c !== clip);
+      this.audioSel = null;
+      this._edited(row, true);
+      return;
+    }
+    if (clip && e.button === 0) {
+      try { row.canvas.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      const step = (x - this.LABEL_W + this.scrollX) / this.pps;
+      this.drag = { mode: "audioMove", row, clip, grab: step - clip.start, moved: false };
+    }
+    this._drawRow(row);
+  }
+
+  _audioMove(e, row, d) {
+    const r = row.canvas.getBoundingClientRect(), x = e.clientX - r.left;
+    const raw = (x - this.LABEL_W + this.scrollX) / this.pps - d.grab;
+    const unit = e.altKey ? 1 / 6 : SoundPad.Meter.beat;
+    const start = Math.max(0, Math.round(raw / unit) * unit);
+    if (Math.abs(start - d.clip.start) < 1e-9) return;
+    d.clip.start = Math.round(start * 6) / 6;
+    d.moved = true;
+    this._layout();
+    this._drawRow(row);
+    this._renderStatus();
+  }
+
+  /** Double-click a clip: its volume in dB. */
+  _audioClipGain(row, e) {
+    const r = row.canvas.getBoundingClientRect();
+    const clip = this._clipAtX(row, e.clientX - r.left);
+    if (!clip) return;
+    const cur = clip.gain ? (20 * Math.log10(clip.gain)).toFixed(1) : "0";
+    const v = prompt(`Volume of "${SoundPad.Samples.label(clip.path)}" in dB (0 = as recorded, −6 = half as loud, +6 = louder)`, cur);
+    if (v === null || !Number.isFinite(parseFloat(v))) return;
+    clip.gain = Math.min(4, Math.pow(10, Math.max(-60, Math.min(12, parseFloat(v))) / 20));
+    this._edited(row, true);
+  }
+
+  /** Import an audio file onto this line (at the loop start, or bar 1). */
+  _importAudio(row) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      try {
+        this.statusEl.textContent = `Importing "${file.name}"…`;
+        const [path] = await SoundPad.Samples.upload(file, "user");
+        if (!path) throw new Error("not an audio file");
+        const buf = await SoundPad.Samples.load(path);
+        const lp = this.project.loop;
+        row.rt.track.audio = row.rt.track.audio || [];
+        row.rt.track.audio.push({ id: this.P.uid("aud"), path, start: lp ? lp.start : 0, offset: 0, dur: buf.duration, gain: 1 });
+        this._edited(row, true);
+        this.statusEl.textContent = `Imported "${file.name}" (${buf.duration.toFixed(1)} s) — drag it into place`;
+        if (SoundPad.app && SoundPad.app.checkpoint) SoundPad.app.checkpoint();
+      } catch (err) {
+        this.statusEl.textContent = `Import failed: ${err.message || err}`;
+      }
+    });
+    input.click();
+  }
+
   _onDown(e, row) {
     if (!this.W) return;
+    if (row.audio && row.rt.track.size !== "min") { this.select(row.rt.track.id); this._audioDown(e, row); return; }
     const P = this.P, track = row.rt.track;
     const line = track;                       // a line holds its notes like a part does
     const h = this._hit(e, row);              // before anything can change the layout
@@ -1339,7 +1828,7 @@ SoundPad.LinesView = class LinesView {
       this.lastLen = hit.len;
       this._sound(row, hit.key, hit.vel);
     } else {
-      const len = Math.min(this.lastLen, this.L.MAX_STEPS - h.step);
+      const len = Math.min(this.lastLen || this.grid, this.L.MAX_STEPS - h.step);
       const note = P.addNote(line, { step: h.step, key: h.key, len });
       // A freshly drawn note keeps its default length until the mouse leaves its first cell.
       this.drag = { mode: "resize", row, note, moved: false, origin: h.step };
@@ -1352,6 +1841,14 @@ SoundPad.LinesView = class LinesView {
     if (!this.W) return;
     const d = this.drag;
     if (row.rt.track.size === "min") { row.canvas.style.cursor = "pointer"; return; }
+    if (row.audio) {
+      if (d && d.mode === "audioMove" && d.row === row) this._audioMove(e, row, d);
+      else {
+        const r = row.canvas.getBoundingClientRect();
+        row.canvas.style.cursor = this._clipAtX(row, e.clientX - r.left) ? "grab" : "default";
+      }
+      return;
+    }
     const h = this._hit(e, row);
     if (!d || d.row !== row) { this._updateCursor(row, h); return; }
     const P = this.P, line = row.rt.track, MAX = this.L.MAX_STEPS;
@@ -1377,14 +1874,15 @@ SoundPad.LinesView = class LinesView {
     } else if (d.mode === "resize") {
       if (!d.moved && h.step === d.origin) return;
       d.moved = true;
-      const len = Math.min(MAX - d.note.step, Math.max(1, h.step - d.note.step + 1));
+      const g = this.grid;
+      const len = Math.round(Math.min(MAX - d.note.step, Math.max(g, h.step - d.note.step + g)) * 6) / 6;
       if (len !== d.note.len) {
         d.note.len = len;
         this.lastLen = len;
         this._edited(row);
       }
     } else if (d.mode === "move") {
-      const step = Math.min(MAX - d.note.len, Math.max(0, h.step - d.grab));
+      const step = Math.round(Math.min(MAX - d.note.len, Math.max(0, h.step - d.grab)) * 6) / 6;
       if (step !== d.note.step || h.key !== d.note.key) {
         if (h.key !== d.note.key) this._sound(row, h.key, d.note.vel);
         d.note.step = step;
@@ -1397,6 +1895,7 @@ SoundPad.LinesView = class LinesView {
   _onUp(row) {
     const d = this.drag;
     this.drag = null;
+    if (d && d.mode === "audioMove") { if (d.moved) this._edited(row, true); return; }
     if (d && d.note) this.P.dedupe(row.rt.track, d.note);
     if (d && d.mode === "marquee") {
       // A Ctrl + click without dragging selects nothing (and clears the selection).
@@ -1415,7 +1914,7 @@ SoundPad.LinesView = class LinesView {
 
   /** The box's block in steps (snapped like the ruler: beats zoomed in, bars far out, steps with Alt). */
   _boxRegion(d) {
-    const unit = d.alt ? 1 : this.pps * 4 >= 16 ? 4 : 16;
+    const unit = d.alt ? 1 : this.pps * SoundPad.Meter.beat >= 16 ? SoundPad.Meter.beat : SoundPad.Meter.bar;
     const a = Math.min(d.s0, d.s1), b = Math.max(d.s0, d.s1);
     const start = Math.floor(a / unit) * unit;
     return { start, end: Math.max(start + unit, Math.ceil(b / unit) * unit) };
@@ -1449,7 +1948,7 @@ SoundPad.LinesView = class LinesView {
     if (dS === cur && dI === curI) return;
     d.moved = true;
     d.base.forEach((b) => {
-      b.n.step = b.step + dS;
+      b.n.step = Math.round((b.step + dS) * 6) / 6;
       b.n.key = row.keys[b.i + dI];
     });
     if (d.region) this.sel.region = { start: d.region.start + dS, end: d.region.end + dS };
@@ -1529,7 +2028,7 @@ SoundPad.LinesView = class LinesView {
 
   /** Snap unit on the ruler: beats when zoomed in, bars when far out, single steps with Alt. */
   _rulerUnit(e) {
-    return e.altKey ? 1 : this.pps * 4 >= 16 ? 4 : 16;
+    return e.altKey ? 1 : this.pps * SoundPad.Meter.beat >= 16 ? SoundPad.Meter.beat : SoundPad.Meter.bar;
   }
 
   _rulerX(e) {
@@ -1561,6 +2060,8 @@ SoundPad.LinesView = class LinesView {
 
   _rulerDown(e) {
     if (e.button !== 0 || !this.W || this._rulerX(e) < this.LABEL_W) return;
+    const mk = this._markerAt(e);
+    if (mk) { this.loopMarker(mk); return; }
     try { this.ruler.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
     const part = this._loopPart(e);
     const loop = this.project.loop;
@@ -1681,8 +2182,9 @@ SoundPad.LinesView = class LinesView {
       return true;
     }
     if (k === "l") { this.toggleLoop(); return true; }
+    if (k === "p" && this._selNotes().length && this.toggleArt("pm")) return true;   // P = palm mute
     const row = this.selectedRow;
-    if (!row) return false;
+    if (!row || row.audio) return false;     // an audio line has no notes to play
     if (row.drums) {
       const d = row.rt.instrument.drums.find((x) => x.key.toLowerCase() === k);
       if (!d) return false;
@@ -1703,19 +2205,23 @@ SoundPad.LinesView = class LinesView {
   }
 
   /** Play a note live (and, when recording while playing, write it at the playhead). */
-  async playLive(row, key) {
+  /** `vel` (0…1) from a MIDI keyboard; the computer keyboard plays at normal velocity. */
+  async playLive(row, key, vel = SoundPad.DEFAULT_VEL) {
     await this.engine.init();
     const inst = row.rt.instrument, now = this.engine.ctx.currentTime;
-    if (row.drums) inst.trigger(key, now, 0);
-    else inst.trigger(key, now, inst.liveDur || 0.25);
+    if (row.drums) inst.trigger(key, now, 0, vel);
+    else inst.trigger(key, now, inst.liveDur || 0.25, vel);
     if (this.recordArmed && this.engine.isPlaying && row.keys.includes(key)) {
       const step = this.player.localStep(row.rt.track, this.engine.quantizeToStep(now));
       if (step >= 0) {
-        if (row.drums) this.P.setNote(row.rt.track, step, key, true);
-        else this.P.addNote(row.rt.track, { step, key, len: 1 });
+        let note = null;
+        if (row.drums) this.P.setNote(row.rt.track, step, key, true, { vel });
+        else note = this.P.addNote(row.rt.track, { step, key, len: 1, vel });
         this._edited(row);
+        return note;           // a MIDI note-off sets its length (app.js)
       }
     }
+    return null;
   }
 
   // --- Playhead ------------------------------------------------------
@@ -1760,5 +2266,6 @@ SoundPad.LinesView = class LinesView {
 SoundPad.LinesView.prefs = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("soundpad.linesView")) || {}; } catch { /* storage blocked */ }
-  return { zoom: saved.zoom, rowZoom: saved.rowZoom, scrollX: 0, selected: null, scrollY: {}, base: {}, velKey: {} };
+  return { zoom: saved.zoom, rowZoom: saved.rowZoom, scrollX: 0, selected: null, scrollY: {}, base: {}, velKey: {},
+    autoOpen: !!saved.autoOpen, autoParam: "volume", grid: 1 };
 })();

@@ -130,8 +130,8 @@ SoundPad.Guitar = class Guitar {
   // --- Playing ---------------------------------------------------------
 
   /** Instrument contract: one note. */
-  trigger(midi, time, durSec, vel = SoundPad.DEFAULT_VEL) {
-    this._pluck(midi, time, durSec, vel);
+  trigger(midi, time, durSec, vel = SoundPad.DEFAULT_VEL, art = null) {
+    this._pluck(midi, time, durSec, vel, art);
   }
 
   /** Several notes starting together → a strum. */
@@ -144,13 +144,14 @@ SoundPad.Guitar = class Guitar {
     sorted.forEach((n, i) => {
       const jitter = gap ? (Math.random() - 0.5) * gap * 0.3 : 0;   // human timing
       const t = time + i * gap + Math.max(0, jitter);
-      this._pluck(n.key, t, Math.max(0.05, n.dur - i * gap), n.vel * (1 - i * 0.03));
+      this._pluck(n.key, t, Math.max(0.05, n.dur - i * gap), n.vel * (1 - i * 0.03), n.art);
     });
   }
 
-  _pluck(midi, time, dur, vel) {
+  /** One plucked note; `art` = its articulations (palm mute, bend, vibrato, slide — js/perform.js). */
+  _pluck(midi, time, dur, vel, art = null) {
     const ctx = this.ctx;
-    const buffer = this._noteBuffer(midi, vel);
+    const buffer = this._noteBuffer(midi, vel, art && art.pm);
 
     // Same pitch again → the previous note on that "string" stops.
     const prev = this.voices.get(midi);
@@ -168,6 +169,7 @@ SoundPad.Guitar = class Guitar {
     g.gain.setValueAtTime(g.gain.value, end);
     g.gain.setTargetAtTime(0, end, 0.03);
     src.connect(g).connect(this._ampIn());
+    SoundPad.Perform.articulate(ctx, src, time, Math.max(0.04, dur), art);
     src.start(time);
     src.stop(Math.min(time + buffer.duration, end + 0.25));
     const voice = { src, gain: g };
@@ -177,13 +179,13 @@ SoundPad.Guitar = class Guitar {
 
   // --- The string (Karplus–Strong) --------------------------------------
 
-  /** Cached note buffer for the current string settings (3 takes per note). */
-  _noteBuffer(midi, vel) {
+  /** Cached note buffer for the current string settings (3 takes per note); `pm` = palm-muted note. */
+  _noteBuffer(midi, vel, pm = false) {
     const p = this.p;
     const take = this.takes++ % 3;
     const velBucket = Math.round(vel * 3);
     const sr = this.ctx.sampleRate;
-    const opts = this._stringOptions(p);
+    const opts = this._stringOptions(pm ? { ...p, mute: true } : p);
     const key = [midi, velBucket, take, sr, ...Object.values(opts)].join("|");
     let buf = this.cache.get(key);
     if (buf) {

@@ -41,10 +41,90 @@ SoundPad.Perform = {
   },
 };
 
+/**
+ * Per-note articulations (note.art), for instruments that play a buffer
+ * (guitar, bass, sampler):
+ *   pm: true          palm mute (the instrument picks its muted string sound)
+ *   bend: semitones   bend up after the attack (1 = half step, 2 = whole step)
+ *   vib: true         finger vibrato, fading in
+ *   slide: "in"       slide into the note from 3 semitones below
+ *   slide: "out"      slide down off the end of the note (an octave drop feel)
+ */
+SoundPad.ARTICULATIONS = [
+  { id: "pm", label: "PM", title: "Palm mute — short, chunky (metal chugs)", mark: "PM" },
+  { id: "bend1", label: "Bend ½", title: "Bend up a half step after the attack", mark: "↗½" },
+  { id: "bend2", label: "Bend 1", title: "Bend up a whole step after the attack", mark: "↗1" },
+  { id: "vib", label: "Vibrato", title: "Finger vibrato that fades in", mark: "~" },
+  { id: "slideIn", label: "Slide in", title: "Slide into the note from below", mark: "⟋" },
+  { id: "slideOut", label: "Slide out", title: "Slide down off the end of the note", mark: "⟍" },
+];
+
+/** Does `art` have the articulation `id` (as listed above)? */
+SoundPad.hasArt = (art, id) => {
+  if (!art) return false;
+  if (id === "pm") return !!art.pm;
+  if (id === "vib") return !!art.vib;
+  if (id === "bend1") return art.bend === 1;
+  if (id === "bend2") return art.bend === 2;
+  if (id === "slideIn") return art.slide === "in";
+  if (id === "slideOut") return art.slide === "out";
+  return false;
+};
+
+/** `art` with `id` switched on / off (null when nothing is left). */
+SoundPad.setArt = (art, id, on) => {
+  const a = { ...(art || {}) };
+  if (id === "pm") on ? (a.pm = true) : delete a.pm;
+  if (id === "vib") on ? (a.vib = true) : delete a.vib;
+  if (id === "bend1" || id === "bend2") on ? (a.bend = id === "bend1" ? 1 : 2) : delete a.bend;
+  if (id === "slideIn" || id === "slideOut") on ? (a.slide = id === "slideIn" ? "in" : "out") : delete a.slide;
+  return Object.keys(a).length ? a : null;
+};
+
+/** Short text drawn on a note ("PM ↗1 ~"). */
+SoundPad.artMarks = (art) =>
+  art ? SoundPad.ARTICULATIONS.filter((x) => SoundPad.hasArt(art, x.id)).map((x) => x.mark).join(" ") : "";
+
+/**
+ * Schedule a note's pitch articulations on a buffer source (playbackRate +
+ * detune). `rate` = the source's normal playback rate (the sampler's pitch).
+ */
+SoundPad.Perform.articulate = (ctx, src, time, dur, art, rate = 1) => {
+  if (!art) return;
+  const pr = src.playbackRate, semis = (n) => Math.pow(2, n / 12);
+  pr.setValueAtTime(rate, time);
+  let top = rate;
+  if (art.slide === "in") {
+    pr.setValueAtTime(rate * semis(-3), time);
+    pr.exponentialRampToValueAtTime(rate, time + Math.min(0.09, dur * 0.4));
+  }
+  if (art.bend) {
+    const t0 = time + Math.min(0.09, dur * 0.25), t1 = t0 + Math.min(0.2, dur * 0.4);
+    top = rate * semis(art.bend);
+    pr.setValueAtTime(rate, t0);
+    pr.exponentialRampToValueAtTime(top, t1);
+  }
+  if (art.slide === "out") {
+    const t0 = time + Math.max(Math.min(0.12, dur * 0.5), dur - 0.18);
+    pr.setValueAtTime(top, t0);
+    pr.exponentialRampToValueAtTime(top * semis(-7), time + Math.max(dur, 0.05) + 0.02);
+  }
+  if (art.vib) {
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 5.6;
+    const depth = ctx.createGain();
+    depth.gain.setValueAtTime(0, time);
+    depth.gain.linearRampToValueAtTime(art.bend ? 32 : 24, time + Math.min(0.4, Math.max(0.05, dur * 0.5)));
+    lfo.connect(depth).connect(src.detune);
+    lfo.start(time);
+    lfo.stop(time + dur + 0.4);
+  }
+};
+
 /** The instrument for a track — double-tracked if its type allows it. */
 SoundPad.makeInstrument = (engine, channel, track) => {
   const def = SoundPad.Instruments.get(track.type);
-  if (!def.doubleable) return def.create(engine, channel, track.preset, track.params);
+  if (!def.doubleable) return def.create(engine, channel, track.preset, track.params, track);
   return new SoundPad.DoubleTracker(engine, channel, track, def).proxy;
 };
 
@@ -111,18 +191,18 @@ SoundPad.DoubleTracker = class DoubleTracker {
     return { t: time + dt, vel: v };
   }
 
-  trigger(key, time, dur, vel) {
+  trigger(key, time, dur, vel, art) {
     this._placeTakes();
-    this.a.trigger(key, time, dur, vel);
+    this.a.trigger(key, time, dur, vel, art);
     if (this.amount > 0) {
       const b = this._bTake(time, key, vel ?? SoundPad.DEFAULT_VEL);
-      this.b.trigger(key, b.t, dur, b.vel);
+      this.b.trigger(key, b.t, dur, b.vel, art);
     }
   }
 
   triggerChord(notes, time) {
     this._placeTakes();
-    const play = (inst, ns, t) => (inst.triggerChord ? inst.triggerChord(ns, t) : ns.forEach((n) => inst.trigger(n.key, t, n.dur, n.vel)));
+    const play = (inst, ns, t) => (inst.triggerChord ? inst.triggerChord(ns, t) : ns.forEach((n) => inst.trigger(n.key, t, n.dur, n.vel, n.art)));
     play(this.a, notes, time);
     if (this.amount > 0) {
       const b = this._bTake(time, notes[0].key, notes[0].vel ?? SoundPad.DEFAULT_VEL);

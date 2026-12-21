@@ -20,6 +20,9 @@ SoundPad.trackFxSchema = (project, track) => [
   { group: "EQ", id: "eqMid", label: "Mid", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "EQ", id: "eqMidFreq", label: "Mid freq", type: "range", min: 200, max: 5000, step: 50, unit: "Hz" },
   { group: "EQ", id: "eqHigh", label: "High", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
+  { group: "Dynamics & width", id: "gate", label: "Gate (−80 = off)", type: "range", min: -80, max: -10, step: 1, unit: "dB" },
+  { group: "Dynamics & width", id: "tAttack", label: "Transient attack", type: "range", min: -1, max: 1, step: 0.05, unit: "%" },
+  { group: "Dynamics & width", id: "tSustain", label: "Transient sustain", type: "range", min: -1, max: 1, step: 0.05, unit: "%" },
   { group: "Dynamics & width", id: "drive", label: "Drive", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Dynamics & width", id: "comp", label: "Compressor", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Dynamics & width", id: "chorus", label: "Chorus", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
@@ -35,7 +38,14 @@ SoundPad.trackFxSchema = (project, track) => [
     : []),
   { group: "Performance", id: "humTime", label: "Humanize time", type: "range", min: 0, max: 30, step: 1, unit: "ms" },
   { group: "Performance", id: "humVel", label: "Humanize velocity", type: "range", min: 0, max: 0.5, step: 0.01, unit: "%" },
+  { group: "Output", id: "bus", label: "Send to", type: "dropdown",
+    options: [["", "Master"], ...SoundPad.Project.buses(project).map((b) => [b.id, `Bus: ${b.name}`])] },
 ];
+
+/** A group bus's effects: the track chain without sidechain / performance / output. */
+SoundPad.busFxSchema = (project, bus) =>
+  SoundPad.trackFxSchema(project, { ...bus, type: "drums" })
+    .filter((s) => ["EQ", "Dynamics & width", "Sends"].includes(s.group));
 
 SoundPad.MixerView = class MixerView {
   /**
@@ -46,12 +56,14 @@ SoundPad.MixerView = class MixerView {
    * @param {object} o.engine
    * @param {function} o.onChange  mute / solo changed (other views refresh)
    */
-  constructor({ root, project, tracks, engine, onChange }) {
+  constructor({ root, project, tracks, groups = [], engine, onChange, onRebuild }) {
     this.root = root;
     this.project = project;
     this.tracks = tracks;
+    this.groups = groups;          // [{ track: bus, channel }]
     this.engine = engine;
     this.onChange = onChange || (() => {});
+    this.onRebuild = onRebuild || (() => {});   // buses added / deleted → the app rebuilds the channels
     this.selected = tracks[0] ? tracks[0].track.id : "master";
     this.strips = [];      // { key, el, meter canvas, level fn, disp, hold, holdT, refresh() }
     this._raf = null;
@@ -66,6 +78,9 @@ SoundPad.MixerView = class MixerView {
         <div class="song-head">
           <h2>Mixer</h2>
           <span class="song-sel">plays the whole song</span>
+          <div class="song-tools">
+            <button class="tbtn small" data-act="addBus" title="A group bus: send several tracks (e.g. all guitars) to one fader + effect chain">+ Bus</button>
+          </div>
         </div>
         <p class="song-hint">Click a strip to edit its effects below · double-click a fader to reset it to 0 dB, a pan to centre ·
           Reverb and Delay are shared: send any track to them with its Reverb / Delay knobs · Master = the level of the whole mix (and of the WAV export)</p>
@@ -74,6 +89,16 @@ SoundPad.MixerView = class MixerView {
       </section>`;
     this.stripsEl = this.root.querySelector('[data-role="strips"]');
     this.detailEl = this.root.querySelector('[data-role="detail"]');
+    const addBus = this.root.querySelector('[data-act="addBus"]');
+    addBus.disabled = this.P.buses(this.project).length >= this.P.MAX_BUSES;
+    addBus.addEventListener("click", () => {
+      const name = prompt("Name the bus (e.g. Drums, Guitars, Vocals)", "Guitars");
+      if (name === null) return;
+      const bus = this.P.addBus(this.project, name.trim() || "Bus");
+      if (!bus) return;
+      SoundPad.MixerView.selected = bus.id;
+      this.onRebuild();
+    });
   }
 
   // --- Strips --------------------------------------------------------
@@ -81,8 +106,10 @@ SoundPad.MixerView = class MixerView {
   /** Rebuild everything from the project (call when the tab is shown). */
   render() {
     if (!this.stripsEl) return;
+    // A rebuild (bus added / deleted) keeps the strip that was picked.
+    if (SoundPad.MixerView.selected) { this.selected = SoundPad.MixerView.selected; SoundPad.MixerView.selected = null; }
     if (this.selected !== "reverb" && this.selected !== "delay" && this.selected !== "master" &&
-        !this.P.track(this.project, this.selected)) {
+        !this.P.track(this.project, this.selected) && !this.P.bus(this.project, this.selected)) {
       this.selected = this.tracks[0] ? this.tracks[0].track.id : "master";
     }
     this.stripsEl.innerHTML = "";
@@ -92,6 +119,13 @@ SoundPad.MixerView = class MixerView {
     const gap = document.createElement("div");
     gap.className = "mx-gap";
     this.stripsEl.appendChild(gap);
+
+    if (this.groups.length) {
+      this.groups.forEach((g) => this._addGroupStrip(g));
+      const gap2 = document.createElement("div");
+      gap2.className = "mx-gap";
+      this.stripsEl.appendChild(gap2);
+    }
 
     const mix = () => this.project.mix;
     const buses = () => this.engine.buses;
@@ -211,6 +245,36 @@ SoundPad.MixerView = class MixerView {
     this._addMeter({ key, el, level, disp: -90, hold: -90, holdT: 0 });
   }
 
+  /** A group bus: pan, fader, mute, badges — its effects are edited below like a track's. */
+  _addGroupStrip(g) {
+    const bus = g.track;
+    const fed = this.project.tracks.filter((t) => t.bus === bus.id).length;
+    const el = this._stripShell(bus.id, bus.name, `bus · ${fed} track${fed === 1 ? "" : "s"}`, "#c79bff");
+    el.classList.add("mx-group");
+    const panRow = el.querySelector(".mx-pan-row");
+    const pan = document.createElement("input");
+    pan.type = "range"; pan.className = "mx-pan"; pan.min = -1; pan.max = 1; pan.step = 0.01;
+    pan.value = bus.pan;
+    pan.title = "Pan · double-click = centre";
+    pan.addEventListener("input", () => { bus.pan = parseFloat(pan.value); g.channel.update(); });
+    pan.addEventListener("dblclick", () => { bus.pan = 0; pan.value = 0; g.channel.update(); });
+    panRow.append(pan);
+    this._wireFader(el, () => bus.volume, (v) => { bus.volume = v; g.channel.update(); });
+    const ms = el.querySelector(".mx-ms");
+    const b = document.createElement("button");
+    b.className = "ms mute";
+    b.textContent = "M";
+    b.title = "Mute the bus (every track sent to it)";
+    b.classList.toggle("on", bus.mute);
+    b.addEventListener("click", () => { bus.mute = !bus.mute; b.classList.toggle("on", bus.mute); el.classList.toggle("silent", bus.mute); g.channel.update(); });
+    el.classList.toggle("silent", bus.mute);
+    ms.appendChild(b);
+    const strip = { key: bus.id, el, level: () => g.channel.peak(), disp: -90, hold: -90, holdT: 0 };
+    strip.refreshBadges = () => this._renderBadges(el, bus);
+    strip.refreshBadges();
+    this._addMeter(strip);
+  }
+
   _renderBadges(el, track) {
     const f = { ...this.P.TRACK_FX_DEFAULTS, ...track.fx };
     const sc = f.duckSource && this.P.track(this.project, f.duckSource);
@@ -222,8 +286,11 @@ SoundPad.MixerView = class MixerView {
       ["DLY", f.delay > 0, `Delay send ${Math.round(f.delay * 100)}%`],
       ["SC", !!sc, sc ? `Ducked by ${sc.name}` : "Sidechain"],
       ["DRV", f.drive > 0, "Drive (saturation)"],
+      ["GATE", f.gate > -80, `Gate at ${f.gate} dB`],
+      ["TRN", !!(f.tAttack || f.tSustain), "Transient shaper"],
       ["DBL", f.double > 0, "Double-tracked"],
       ["HUM", f.humTime > 0 || f.humVel > 0, "Humanized"],
+      ...(track.type === "bus" ? [] : [["BUS", !!track.bus, track.bus ? `→ ${(this.P.bus(this.project, track.bus) || {}).name}` : "Goes to the master"]]),
     ];
     const box = el.querySelector(".mx-badges");
     box.innerHTML = "";
@@ -284,9 +351,10 @@ SoundPad.MixerView = class MixerView {
         },
         master: {
           title: "Master",
-          ids: ["glue", "loudness"],
+          ids: ["glue", "multiband", "loudness"],
           schema: () => [
             { group: "Master bus", id: "glue", label: "Glue", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
+            { group: "Master bus", id: "multiband", label: "Multiband", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
             { group: "Master bus", id: "loudness", label: "Loudness", type: "range", min: 0, max: 12, step: 0.5, unit: "dB" },
           ],
         },
@@ -313,16 +381,25 @@ SoundPad.MixerView = class MixerView {
       return;
     }
 
+    const group = this.groups.find((g) => g.track.id === key);
+    if (group) return this._renderBusDetail(host, group);
+
     const rt = this.tracks.find((r) => r.track.id === key);
     if (!rt) return;
     const strip = this.strips.find((s) => s.key === key);
     const panel = new SoundPad.ParamPanel(host, {
       title: `Effects — ${rt.track.name}`,
       schema: () => SoundPad.trackFxSchema(this.project, rt.track),
-      values: () => rt.track.fx,
+      values: () => ({ ...rt.track.fx, bus: rt.track.bus || "" }),
       edited: () => P.hasFx(rt.track),
       texts: { edited: "saved with this track", clean: "no effects", reset: "Reset effects" },
       onChange: (id, value, commit) => {
+        if (id === "bus") {                       // routing, not an effect
+          P.setTrackBus(this.project, rt.track.id, value);
+          rt.channel.reroute();
+          this.render();                          // bus strips show how many tracks they get
+          return;
+        }
         P.setTrackFx(this.project, rt.track.id, id, value);
         rt.channel.update();
         if (id === "double" && rt.instrument.updateDouble) rt.instrument.updateDouble();
@@ -337,6 +414,51 @@ SoundPad.MixerView = class MixerView {
       },
     });
     panel.render();
+  }
+
+  /** A group bus: its effect chain + rename / delete. */
+  _renderBusDetail(host, g) {
+    const P = this.P, bus = g.track;
+    const strip = this.strips.find((s) => s.key === bus.id);
+    const panel = new SoundPad.ParamPanel(host, {
+      title: `Bus — ${bus.name}`,
+      schema: () => SoundPad.busFxSchema(this.project, bus),
+      values: () => bus.fx,
+      edited: () => P.hasFx(bus),
+      texts: { edited: "saved with the song", clean: "no effects", reset: "Reset effects" },
+      onChange: (id, value, commit) => {
+        bus.fx = { ...bus.fx, [id]: value };
+        g.channel.update();
+        if (commit) { panel.render(); strip.refreshBadges(); }
+      },
+      onReset: () => {
+        bus.fx = { ...P.TRACK_FX_DEFAULTS };
+        g.channel.update();
+        panel.render();
+        strip.refreshBadges();
+      },
+    });
+    panel.render();
+    const tools = document.createElement("div");
+    tools.className = "mx-bus-tools";
+    const names = this.project.tracks.filter((t) => t.bus === bus.id).map((t) => t.name);
+    tools.innerHTML = `<span></span><button class="tbtn small" data-a="rename">Rename bus</button>
+      <button class="tbtn small danger" data-a="delete">Delete bus</button>`;
+    tools.querySelector("span").textContent = names.length
+      ? `Gets: ${names.join(", ")}`
+      : "No tracks yet — pick a track's strip and set Output → Send to this bus";
+    tools.querySelector('[data-a="rename"]').addEventListener("click", () => {
+      const name = prompt("Rename bus", bus.name);
+      if (name === null) return;
+      P.renameBus(this.project, bus.id, name);
+      this.render();
+    });
+    tools.querySelector('[data-a="delete"]').addEventListener("click", () => {
+      if (!confirm(`Delete the bus "${bus.name}"? Its tracks go straight to the master again.`)) return;
+      P.deleteBus(this.project, bus.id);
+      this.onRebuild();
+    });
+    this.detailEl.appendChild(tools);
   }
 
   /** Master: the loudness readout (filled in by the meter loop) + what the numbers mean. */
@@ -356,10 +478,101 @@ SoundPad.MixerView = class MixerView {
         The Master fader and these controls are part of the WAV export; the transport's Volume slider is not.</p>`;
     this.detailEl.appendChild(box);
     this.loudEls = Object.fromEntries([...box.querySelectorAll("[data-l]")].map((el) => [el.dataset.l, el]));
+    this._renderReference(box);
+    // Spectrum of the master output (log frequency): where the mix's energy sits.
+    const spec = document.createElement("canvas");
+    spec.className = "mx-spectrum";
+    spec.title = "Spectrum of the master output — a hump below 100 Hz that dwarfs everything = too much low end";
+    box.insertBefore(spec, box.querySelector("p"));
+    this.specCanvas = spec;
+  }
+
+  /** Reference track A/B (js/reference.js): load, switch A (mix) / B (reference), match loudness. */
+  _renderReference(box) {
+    const R = SoundPad.Reference;
+    const el = document.createElement("div");
+    el.className = "mx-ref";
+    el.innerHTML = `
+      <b>Reference</b>
+      <span class="mx-ref-name" data-r="name"></span>
+      <button class="tbtn small" data-r="load" title="A finished song to compare your mix with (kept in samples/user)">Load…</button>
+      <span class="mx-ab">
+        <button class="tbtn small" data-r="a" title="Hear your mix">A · Mix</button>
+        <button class="tbtn small" data-r="b" title="Hear the reference (in sync, from the same position)">B · Reference</button>
+      </span>
+      <label title="Turn the reference to your mix's loudness, so you compare tone and balance — not volume"><input type="checkbox" data-r="match"> match loudness</label>`;
+    box.insertBefore(el, box.querySelector("p"));
+    const q = (r) => el.querySelector(`[data-r="${r}"]`);
+    const show = () => {
+      q("name").textContent = R.buf ? `${R.name} · ${Number.isFinite(R.lufs) ? R.lufs.toFixed(1) : "?"} LUFS` : "none loaded";
+      q("a").classList.toggle("on", !R.active);
+      q("b").classList.toggle("on", R.active);
+      q("b").disabled = !R.buf;
+      q("match").checked = R.match;
+    };
+    q("load").addEventListener("click", () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
+      input.addEventListener("change", async () => {
+        if (!input.files[0]) return;
+        q("name").textContent = "loading…";
+        try { await R.choose(input.files[0]); } catch (err) { q("name").textContent = `failed: ${err.message || err}`; return; }
+        show();
+      });
+      input.click();
+    });
+    q("a").addEventListener("click", () => { R.setActive(false); show(); });
+    q("b").addEventListener("click", () => { R.engine = this.engine; R.setActive(true); show(); });
+    q("match").addEventListener("change", () => { R.match = q("match").checked; R.setActive(R.active); show(); });
+    show();
+  }
+
+  _drawSpectrum() {
+    const c = this.specCanvas, an = this.engine._tap;
+    if (!c || !an || !c.isConnected) return;
+    const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    if (!w || !h) return;
+    if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    if (!this._specBuf || this._specBuf.length !== an.frequencyBinCount) {
+      this._specBuf = new Float32Array(an.frequencyBinCount);
+      this._specSmooth = new Float32Array(an.frequencyBinCount).fill(-120);
+    }
+    an.getFloatFrequencyData(this._specBuf);
+    const sm = this._specSmooth;
+    for (let i = 0; i < sm.length; i++) sm[i] = Math.max(this._specBuf[i], sm[i] - 1.2);   // fast up, slow fall
+    const g = c.getContext("2d"), sr = this.engine.ctx.sampleRate, nyq = sr / 2;
+    const xOf = (f) => (Math.log10(f / 20) / Math.log10(20000 / 20)) * w;
+    const yOf = (db) => h - ((Math.max(-100, Math.min(-10, db)) + 100) / 90) * h;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = "#0b0e12";
+    g.fillRect(0, 0, w, h);
+    g.font = "10px Segoe UI, system-ui, sans-serif";
+    [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach((f) => {
+      const x = Math.round(xOf(f));
+      g.fillStyle = "#1f252e";
+      g.fillRect(x, 0, 1, h);
+      g.fillStyle = "#5f6977";
+      g.fillText(f >= 1000 ? `${f / 1000}k` : String(f), x + 3, h - 4);
+    });
+    g.beginPath();
+    g.moveTo(0, h);
+    for (let i = 1; i < sm.length; i++) {
+      const f = (i * nyq) / sm.length;
+      if (f < 20) continue;
+      g.lineTo(xOf(f), yOf(sm[i]));
+    }
+    g.lineTo(w, h);
+    g.closePath();
+    g.fillStyle = "rgba(77, 208, 167, 0.25)";
+    g.fill();
+    g.strokeStyle = "#4dd0a7";
+    g.stroke();
   }
 
   _drawLoudness() {
     if (this.selected !== "master" || !this.loudEls || !this.engine.loudness) return;
+    this._drawSpectrum();
     const now = performance.now();
     if (this._loudT && now - this._loudT < 100) return;       // 10× a second is plenty
     this._loudT = now;

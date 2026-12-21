@@ -29,6 +29,7 @@ SoundPad.Engine = class Engine {
     this.scheduleAheadSec = 0.1;   // how far ahead we schedule audio
 
     this._timer = null;
+    this.groups = new Map();       // bus id → Channel (group buses; tracks route into them)
     this.onStep = null;            // (stepIndex, time) => info, set by app
     this.drawQueue = [];           // {step, time, info} pushed for UI playhead
 
@@ -39,17 +40,24 @@ SoundPad.Engine = class Engine {
 
   /** Must be called from a user gesture (browsers block audio otherwise). */
   async init() {
+    // Setting up is async (worklet modules load first): every caller waits for the SAME setup,
+    // so nothing plays into a master chain that isn't built yet.
+    if (this._initing) return this._initing;
     if (this.ctx) {
       if (this.ctx.state !== "running") await this.ctx.resume().catch(() => {});
       return;
     }
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    this.ctx = new Ctx();
-    await Engine.loadWorklets(this.ctx);
-    this._buildGraph();
-    if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
-    this._lastClock = { t: this.ctx.currentTime, at: performance.now() };
-    this._watchTimer = setInterval(() => this._watch(), 500);
+    this._initing = (async () => {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      await Engine.loadWorklets(ctx);
+      this.ctx = ctx;
+      this._buildGraph();
+      if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+      this._lastClock = { t: ctx.currentTime, at: performance.now() };
+      this._watchTimer = setInterval(() => this._watch(), 500);
+    })();
+    try { await this._initing; } finally { this._initing = null; }
   }
 
   /**
@@ -61,6 +69,7 @@ SoundPad.Engine = class Engine {
     if (!ctx.audioWorklet || location.protocol === "file:") return (ctx._spWorklets = false);
     try {
       await ctx.audioWorklet.addModule("js/limiter-worklet.js");
+      await ctx.audioWorklet.addModule("js/dynamics-worklet.js");
       return (ctx._spWorklets = true);
     } catch (err) {
       console.warn("[Sound Pad audio] limiter worklet unavailable, using the fallback:", err);
@@ -95,7 +104,35 @@ SoundPad.Engine = class Engine {
     // master chain — the limiter then only catches peaks unless you push Loudness on purpose.
     this.headroom = ctx.createGain();
     this.headroom.gain.value = Math.pow(10, Engine.HEADROOM_DB / 20);
-    this.master.connect(this.headroom).connect(this.masterFader).connect(this.glue).connect(this.glueMakeup).connect(this.drive);
+    // Master-volume automation (song fades) — 1 unless a lane moves it.
+    this.autoMaster = ctx.createGain();
+    this.master.connect(this.headroom).connect(this.autoMaster).connect(this.masterFader)
+      .connect(this.glue).connect(this.glueMakeup);
+    // Multiband compressor (mix.multiband 0…1): lows / mids / highs (crossovers 200 Hz, 3 kHz,
+    // Linkwitz–Riley) each get their own compressor — tames a boomy low end without ducking the
+    // vocals or cymbals. At 0 the band path is switched out entirely (straight wire).
+    const LR = (type, f) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Math.SQRT1_2; return b; };
+    this.mbDry = ctx.createGain();
+    this.mbWet = ctx.createGain();
+    this.mbOut = ctx.createGain();
+    this.glueMakeup.connect(this.mbDry).connect(this.mbOut);
+    this.mbBands = [
+      { chain: [LR("lowpass", 200), LR("lowpass", 200)], attack: 0.03, release: 0.3 },
+      { chain: [LR("highpass", 200), LR("highpass", 200), LR("lowpass", 3000), LR("lowpass", 3000)], attack: 0.01, release: 0.2 },
+      { chain: [LR("highpass", 3000), LR("highpass", 3000)], attack: 0.003, release: 0.1 },
+    ].map((b) => {
+      const comp = ctx.createDynamicsCompressor();
+      comp.knee.value = 6;
+      comp.attack.value = b.attack;
+      comp.release.value = b.release;
+      const makeup = ctx.createGain();
+      let node = this.glueMakeup;
+      b.chain.forEach((f) => { node.connect(f); node = f; });
+      node.connect(comp).connect(makeup).connect(this.mbWet);
+      return { comp, makeup };
+    });
+    this.mbWet.connect(this.mbOut);
+    this.mbOut.connect(this.drive);
 
     this.gainReduction = 1;            // limiter gain right now (1 = not limiting), for the meter
     if (ctx._spWorklets) {
@@ -139,7 +176,13 @@ SoundPad.Engine = class Engine {
     } else {
       this.monitor = ctx.createGain();
       this.monitor.gain.value = this._pendingVolume ?? 0.9;
-      this.clipper.connect(this.monitor).connect(ctx.destination);
+      // A/B against a reference track (js/reference.js): the mix or the reference reaches the speakers.
+      this.abMix = ctx.createGain();
+      this.abRef = ctx.createGain();
+      this.abRef.gain.value = 0;
+      this.clipper.connect(this.abMix).connect(this.monitor);
+      this.abRef.connect(this.monitor);
+      this.monitor.connect(ctx.destination);
       // A tap on the output: the master meter, and the check that the signal is still valid (see _watch).
       this._tap = ctx.createAnalyser();
       this._tap.fftSize = 2048;
@@ -194,6 +237,15 @@ SoundPad.Engine = class Engine {
     set(this.glue.ratio, g > 0 ? 1.5 + 2.5 * g : 1);
     set(this.glueMakeup.gain, Math.pow(10, (5 * g) / 20));
     set(this.drive.gain, Math.pow(10, Math.min(12, Math.max(0, mix.loudness || 0)) / 20));
+    // Multiband 0…1: thresholds 0 → −24 dB, ratio 1.5 → 4, make-up ≈ half the reduction.
+    const mb = Math.min(1, Math.max(0, mix.multiband || 0));
+    set(this.mbDry.gain, mb > 0 ? 0 : 1);
+    set(this.mbWet.gain, mb > 0 ? 1 : 0);
+    this.mbBands.forEach((b) => {
+      set(b.comp.threshold, -24 * mb);
+      set(b.comp.ratio, 1.5 + 2.5 * mb);
+      set(b.makeup.gain, Math.pow(10, (5 * mb) / 20));
+    });
     this.buses.apply(mix, this.bpm, immediate);
   }
 
@@ -219,7 +271,7 @@ SoundPad.Engine = class Engine {
     this._suspendedKey = null;
     const old = this.ctx;
     this.ctx = this.master = this.masterFader = this.limiter = this.clipIn = this.clipper = this.monitor = this._tap = this.buses = this.noiseBuffer = null;
-    this.glue = this.glueMakeup = this.drive = this.loudness = this.headroom = null;
+    this.glue = this.glueMakeup = this.drive = this.loudness = this.headroom = this.autoMaster = null;
     if (old) await old.close().catch(() => {});
     await this.init();
   }
@@ -281,9 +333,35 @@ SoundPad.Engine = class Engine {
     this.currentStep %= this.loopSteps;
   }
 
-  /** Seconds per 16th-note step at the current tempo. */
+  /** Seconds per 16th-note step at the base tempo. */
   secondsPerStep() {
     return (60 / this.bpm) / 4;
+  }
+
+  /** How long transport step `step` lasts: the player's tempo map if set, else the base tempo. */
+  stepDuration(step) {
+    return this.stepDur ? this.stepDur(step) : this.secondsPerStep();
+  }
+
+  /**
+   * Run `fn` when the audio clock reaches `time`: a timer live; in an offline
+   * render the rendering suspends at that moment (exact to 128 samples).
+   */
+  atTime(time, fn) {
+    const ctx = this.ctx;
+    if (!this.offline) {
+      setTimeout(fn, Math.max(0, (time - ctx.currentTime) * 1000));
+      return;
+    }
+    const q = Math.max(1, Math.round((time * ctx.sampleRate) / 128));     // render quantum index
+    this._suspends = this._suspends || new Map();
+    if (this._suspends.has(q)) { this._suspends.get(q).push(fn); return; }
+    const list = [fn];
+    this._suspends.set(q, list);
+    ctx.suspend((q * 128) / ctx.sampleRate).then(() => {
+      list.forEach((f) => { try { f(); } catch (err) { console.error(err); } });
+      ctx.resume();
+    }).catch(() => list.forEach((f) => f()));
   }
 
   start() {
@@ -315,7 +393,7 @@ SoundPad.Engine = class Engine {
         this._report("error", err && err.message ? err.message : String(err));
       }
       this.drawQueue.push({ step: this.currentStep, time: this.nextNoteTime, info });
-      this.nextNoteTime += this.secondsPerStep();
+      this.nextNoteTime += this.stepDuration(this.currentStep);
       this.currentStep = (this.currentStep + 1) % this.loopSteps;
     }
   }

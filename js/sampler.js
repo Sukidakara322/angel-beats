@@ -67,7 +67,7 @@ SoundPad.Sampler = class Sampler {
     if (this.path) await SoundPad.Samples.load(this.path).catch(() => {});
   }
 
-  trigger(key, time, dur, vel = SoundPad.DEFAULT_VEL) {
+  trigger(key, time, dur, vel = SoundPad.DEFAULT_VEL, art = null) {
     const buf = SoundPad.Samples.get(this.path);
     if (!buf || typeof key !== "number") return;
     const ctx = this.ctx, p = this.p;
@@ -102,6 +102,7 @@ SoundPad.Sampler = class Sampler {
       env.gain.setTargetAtTime(0, Math.max(time + att, time + hold), rel / 4);
     }
     src.connect(lp).connect(env).connect(this.out);
+    if (art) SoundPad.Perform.articulate(ctx, src, time, Math.max(0.04, hold), art, rate);
     src.start(time, offset);
     src.stop(end + 0.05);
   }

@@ -78,6 +78,9 @@ SoundPad.PianoRollView = class PianoRollView {
         <div class="seq-head">
           <h2 data-role="title"></h2>
           <span class="seq-hint">Click to add · drag to set length · drag a note to move · drag its end to resize · right-click to delete · notes in the shaded bar extend the part</span>
+          <label class="mini-ctrl pr-art" data-role="artWrap" title="Playing technique: pick one, then click notes to switch it on / off (new notes get it too). Off = normal editing.">Technique
+            <select data-role="art"></select>
+          </label>
         </div>
         <canvas class="len-ruler" data-role="ruler"></canvas>
         <div class="roll-scroll" data-role="scroll"><canvas class="roll" data-role="roll"></canvas></div>
@@ -94,6 +97,18 @@ SoundPad.PianoRollView = class PianoRollView {
     this.hbarInner = q("hbarInner");
     this.canvas = q("roll");
     this.g = this.canvas.getContext("2d");
+
+    // Technique painting (guitar / bass / sampler): "" = off, else an articulation id.
+    this.artTool = "";
+    const artSel = q("art");
+    [["", "Off (edit notes)"], ...SoundPad.ARTICULATIONS.map((a) => [a.id, a.label])].forEach(([v, l]) => {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = l;
+      artSel.appendChild(o);
+    });
+    artSel.addEventListener("change", () => { this.artTool = artSel.value; });
+    q("artWrap").classList.toggle("hidden", !["guitar", "bass-guitar", "sampler"].includes(this.track.type));
 
     q("octDown").addEventListener("click", () => this.shiftOctave(-12));
     q("octUp").addEventListener("click", () => this.shiftOctave(12));
@@ -246,7 +261,7 @@ SoundPad.PianoRollView = class PianoRollView {
     for (let s = first; s <= last; s++) {
       const x = Math.round(this._x(s));
       const bar = s % P.BAR === 0;
-      g.fillStyle = bar ? "#4a5462" : s % 4 === 0 ? "#2f3844" : "#20262f";
+      g.fillStyle = bar ? "#4a5462" : s % SoundPad.Meter.beat === 0 ? "#2f3844" : "#20262f";
       g.fillRect(x - (bar ? 1 : 0), 0, bar ? 2 : 1, H);
     }
 
@@ -280,6 +295,17 @@ SoundPad.PianoRollView = class PianoRollView {
       if (w > 10) {                     // resize grip on the right edge
         g.fillStyle = "rgba(14, 17, 22, 0.45)";
         g.fillRect(x + w - 4, y + 2, 2, h - 4);
+      }
+      if (n.art) {                      // techniques: "PM ↗1 ~" (or a corner tick on small notes)
+        const marks = SoundPad.artMarks(n.art);
+        g.save();
+        g.beginPath(); g.rect(x, y, w, h); g.clip();
+        g.fillStyle = "#1a1405";
+        g.font = `600 ${Math.min(11, h - 2)}px Segoe UI, system-ui, sans-serif`;
+        g.textBaseline = "middle";
+        if (w >= 24) g.fillText(marks, x + 3, y + h / 2 + 0.5);
+        else { g.fillStyle = "#ffffff"; g.fillRect(x + w - 4, y, 4, 4); }
+        g.restore();
       }
     });
 
@@ -331,6 +357,15 @@ SoundPad.PianoRollView = class PianoRollView {
     if (e.button !== 0) return;
 
     const hit = P.noteAt(this.part, h.step, h.midi);
+    // Technique tool: a click switches the technique on / off on the note.
+    if (this.artTool && hit) {
+      const on = !SoundPad.hasArt(hit.art, this.artTool);
+      const a = SoundPad.setArt(hit.art, this.artTool, on);
+      if (a) hit.art = a; else delete hit.art;
+      if (on) this.engine.init().then(() => this.synth.trigger(hit.key, this.engine.ctx.currentTime + 0.02, Math.max(0.3, hit.len * this.engine.secondsPerStep()), hit.vel, hit.art));
+      this._changed();
+      return;
+    }
     if (hit && this._onEdge(hit, h.x)) {
       this.drag = { mode: "resize", note: hit, moved: true };
     } else if (hit) {
@@ -340,6 +375,7 @@ SoundPad.PianoRollView = class PianoRollView {
     } else {
       const len = Math.min(this.lastLen, this.STEPS - h.step);
       const note = P.addNote(this.part, { step: h.step, key: h.midi, len });
+      if (this.artTool) note.art = SoundPad.setArt(null, this.artTool, true);
       // A freshly drawn note keeps its default length until the mouse leaves its first cell.
       this.drag = { mode: "resize", note, moved: false, origin: h.step };
       this._preview(h.midi);
@@ -459,18 +495,21 @@ SoundPad.PianoRollView = class PianoRollView {
     this._drawAll();
   }
 
-  async playLive(midi) {
+  /** Play a key; while recording, also write it → the new note (a MIDI note-off sets its length). */
+  async playLive(midi, vel = SoundPad.DEFAULT_VEL) {
     await this.engine.init();
     const now = this.engine.ctx.currentTime;
-    this.synth.trigger(midi, now, this.synth.liveDur || 0.25);
+    this.synth.trigger(midi, now, this.synth.liveDur || 0.25, vel);
     this._flashKey(midi);
     if (this.recordArmed && this.engine.isPlaying && midi >= this.LOW && midi <= this.HIGH) {
       const step = this.player.localStep(this.track, this.engine.quantizeToStep(now));
       if (step >= 0) {
-        SoundPad.Project.addNote(this.part, { step, key: midi, len: 1 });
+        const note = SoundPad.Project.addNote(this.part, { step, key: midi, len: 1, vel });
         this._changed();
+        return note;
       }
     }
+    return null;
   }
 
   handleKey(key) {

@@ -32,6 +32,7 @@
 
   let project = null;
   let rts = [];               // per-track runtime: { track, channel, instrument, view, root, tab } (Lines: no view/root/tab)
+  let groups = [];            // per group bus: { track: bus, channel }
   let songView = null;
   let mixerView = null;
   let linesView = null;
@@ -70,7 +71,7 @@
   });
   // After every gesture (once its handlers have run): record a step if the project changed.
   const afterGesture = () => setTimeout(() => { if (project) history.check(); }, 0);
-  ["pointerup", "keyup", "change", "click"].forEach((ev) => document.addEventListener(ev, afterGesture, true));
+  ["pointerup", "keyup", "change", "click", "contextmenu", "dblclick"].forEach((ev) => document.addEventListener(ev, afterGesture, true));
 
   function undo() {
     if (history.undo()) statusHint.textContent = "Undone (Ctrl+Y redoes)";
@@ -86,6 +87,7 @@
   const clearBtn = $("clearBtn");
   const bpmInput = $("bpm");
   const swingInput = $("swing");
+  const meterInput = $("meter");
   const volumeInput = $("volume");
   const statusHint = $("statusHint");
   const posEl = $("position");
@@ -147,12 +149,16 @@
       if (rt.tab) rt.tab.remove();
       rt.channel.dispose();
     });
+    groups.forEach((g) => g.channel.dispose());
+    engine.groups.clear();
     if (songView) songView.destroy();
     if (mixerView) mixerView.destroy();
     if (linesView) linesView.destroy();
     songView = linesView = null;
 
     project = next;
+    SoundPad.Meter.apply(project);           // bar length for every view (time signature)
+    meterInput.value = SoundPad.Meter.label();
     mode = L.isLines(project) ? "lines" : "patterns";
     engine.setMix(project.mix);
     engine.setBpm(project.bpm);
@@ -161,6 +167,13 @@
     project.swing = P.clampSwing(project.swing);
     swingInput.value = project.swing;
     applyModeChrome();
+
+    // Group buses (both kinds): channels the tracks route into, built before the tracks'.
+    groups = P.buses(project).map((bus) => {
+      const channel = new SoundPad.Channel(engine, bus);
+      engine.groups.set(bus.id, channel);
+      return { track: bus, channel };
+    });
 
     if (isLines()) return mountLines(prevActive);
 
@@ -222,6 +235,8 @@
       tracks: rts,
       onOpenPart: openPart,
       onPickPart: (trackId) => rtOf(trackId).view.refresh(),
+      onConvert: convertProject,
+      onArranged: () => player.sync(),
     });
     songView.build();
 
@@ -229,12 +244,14 @@
       root: mixerRoot,
       project,
       tracks: rts,
+      groups,
       engine,
       onChange: () => {},     // mute / solo: the Song lanes re-read them when shown
+      onRebuild: () => mountProject(project, MIXER),   // a bus was added / deleted
     });
     mixerView.build();
 
-    player.setProject(project, rts);
+    player.setProject(project, rts, groups);
     clearPlayheads();
     addTrackBtn.disabled = project.tracks.length >= P.MAX_TRACKS;
 
@@ -264,13 +281,14 @@
         L.deleteLine(project, id);
         mountProject(project);
       },
+      onConvert: convertProject,
     });
     linesView.build();
 
-    mixerView = new SoundPad.MixerView({ root: mixerRoot, project, tracks: rts, engine, onChange: () => {} });
+    mixerView = new SoundPad.MixerView({ root: mixerRoot, project, tracks: rts, groups, engine, onChange: () => {}, onRebuild: () => mountProject(project, MIXER) });
     mixerView.build();
 
-    player.setProject(project, rts);
+    player.setProject(project, rts, groups);
     clearPlayheads();
     addTrackBtn.disabled = project.tracks.length >= L.MAX_LINES;
     setActive(prevActive === MIXER ? MIXER : LINES);
@@ -305,6 +323,33 @@
     else mountProject(next === "lines" ? L.create() : P.create(), next === "lines" ? LINES : "");
     history.unpark(back && back.history);
     renderLibrary();
+  }
+
+  /**
+   * Lines → Patterns (sections become parts, repeats share a part) or
+   * Patterns → Lines (every clip written out). The result opens in the other
+   * mode as a new, unsaved song; the one you converted stays as it was.
+   */
+  function convertProject() {
+    const toPatterns = isLines();
+    const other = toPatterns ? "patterns" : "lines";
+    const msg = toPatterns
+      ? "Make a Patterns song from this one? Each section (between markers, or every 4 bars) of each line becomes a part — repeats share one part. It opens in Patterns mode, replacing what's open there (this Lines song stays as it is)."
+      : "Write this song out as a Lines song? Every clip becomes notes on its track's line. It opens in Lines mode, replacing what's open there (this Patterns song stays as it is).";
+    if (!confirm(msg)) return;
+    const next = toPatterns ? SoundPad.Arrange.toPatterns(project) : SoundPad.Arrange.toLines(project);
+    showStopped();
+    history.check();
+    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
+    parked[other] = null;
+    currentSeqId = null;
+    seqNameInput.value = (project.name || "Untitled song").slice(0, 40);
+    mountProject(next, toPatterns ? SONG : LINES);
+    history.reset();
+    renderLibrary();
+    statusHint.textContent = toPatterns
+      ? `Converted: ${project.parts.length} parts on ${project.timeline.clips.length} clips — Save to keep it (saved as a Patterns song)`
+      : "Converted to Lines — Save to keep it (saved as a Lines song)";
   }
 
   // --- Tabs: tracks + song ------------------------------------------
@@ -367,6 +412,7 @@
   async function restartAudio() {
     audioRestart.disabled = true;
     showStopped();
+    audioRec.armedId = null;           // the input belongs to the old audio context
     await engine.restart();
     mountProject(project);
     audioWarn.classList.add("hidden");
@@ -386,8 +432,103 @@
 
   // --- Transport ----------------------------------------------------
 
+  // --- Recording audio (an armed audio track) ----------------------------
+  const Rec = SoundPad.Recorder;
+  let recTake = null;          // { trackId, rangeStart, startTime } while a take is being recorded
+  const audioRec = {
+    armedId: null,
+    monitoring: false,
+    async toggleArm(trackId) {
+      if (this.armedId === trackId) {
+        this.armedId = null;
+        Rec.monitor(false);
+        statusHint.textContent = "Disarmed";
+        return;
+      }
+      try {
+        await engine.init();
+        await Rec.open(engine.ctx);
+      } catch (err) {
+        statusHint.textContent = `Can't record: ${err.message || err}`;
+        return;
+      }
+      this.armedId = trackId;
+      this._monitor();
+      const name = rtOf(trackId)?.track.name || "";
+      statusHint.textContent = `Armed "${name}"${Rec.deviceName() ? ` (input: ${Rec.deviceName()})` : ""} — turn on ● REC and press ▶ to record`;
+      if (!recordArmed) toggleRecord();
+    },
+    toggleMonitor() {
+      this.monitoring = !this.monitoring;
+      this._monitor();
+      statusHint.textContent = this.monitoring ? "Monitoring the input through the armed track (use headphones)" : "Input monitoring off";
+    },
+    _monitor() {
+      const rt = this.armedId && rtOf(this.armedId);
+      Rec.monitor(this.monitoring && !!rt, rt ? rt.channel.input : null);
+    },
+    settings() {
+      const v = prompt(
+        "Recording latency compensation, in ms.\nIf your takes land late, raise it; early, lower it.\n" +
+        "(Tip: record a few clicks along with a kick, then line the waveform up with the grid.)", String(Rec.latencyMs));
+      if (v === null || !Number.isFinite(parseFloat(v))) return;
+      Rec.latencyMs = parseFloat(v);
+      statusHint.textContent = `Recording latency compensation: ${Rec.latencyMs} ms`;
+    },
+  };
+  SoundPad.audioRec = audioRec;
+
+  /** Start capturing with the transport (an armed audio track + ● REC, playing the whole song). */
+  function maybeStartTake() {
+    if (!recordArmed || !audioRec.armedId || !Rec.isOpen || !player.whole) return;
+    if (!rtOf(audioRec.armedId)) return;
+    Rec.start();
+    recTake = { trackId: audioRec.armedId, rangeStart: player._range().start, startTime: engine.startTime };
+    statusHint.textContent = "● Recording… press ■ to stop";
+  }
+
+  /** The transport stopped: place the take on the armed track (saved as a WAV in samples/user). */
+  async function finishTake() {
+    const info = recTake;
+    recTake = null;
+    const take = Rec.stop();
+    if (!info || !take) return;
+    const rt = rtOf(info.trackId);
+    if (!rt) return;
+    const since = take.time - Rec.latencyMs / 1000 - info.startTime;     // performance time of the first sample
+    let start = info.rangeStart, offset = 0;
+    if (since >= 0) start = SoundPad.Tempo.stepAfter(project, info.rangeStart, since);
+    else offset = -since;
+    const dur = take.data[0].length / take.sampleRate - offset;
+    if (dur < 0.15) { statusHint.textContent = "Take too short — nothing recorded"; return; }
+    statusHint.textContent = "Saving the take…";
+    try {
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+      const file = Rec.toWavFile(take, `Rec ${rt.track.name} ${stamp}.wav`.replace(/[^\w .()+-]+/g, "_"));
+      const [path] = await SoundPad.Samples.upload(file, "user");
+      await SoundPad.Samples.load(path);
+      rt.track.audio = rt.track.audio || [];
+      rt.track.audio.push({ id: P.uid("aud"), path, start: Math.round(start * 6) / 6, offset, dur, gain: 1 });
+      refreshAudioViews();
+      history.check();
+      statusHint.textContent = `Recorded ${dur.toFixed(1)} s into "${rt.track.name}" at ${L.fmtPos(Math.floor(start))} — Ctrl+Z removes it`;
+    } catch (err) {
+      statusHint.textContent = `Saving the take failed: ${err.message || err}`;
+    }
+  }
+
+  function refreshAudioViews() {
+    if (linesView) linesView.render();
+    if (songView) songView.render();
+    rts.forEach((rt) => { if (rt.view && rt.track.type === "audio") rt.view.refresh(); });
+  }
+
   function showStopped() {
+    if (recTake) finishTake();
     engine.stop();
+    player.stopAudio();
+    SoundPad.Reference.stop();
+    player.resetAutomation();        // the mixer's own values again (automation only moves them while playing)
     playBtn.textContent = "▶";
     playBtn.classList.remove("on");
     clearPlayheads();
@@ -401,6 +542,9 @@
       player.sync();
       if (engine.loudness) engine.loudness.reset();     // integrated LUFS = this playback
       engine.start();
+      maybeStartTake();
+      // The reference track (A/B) runs alongside, from the same song position.
+      SoundPad.Reference.start(engine, player.whole ? SoundPad.Tempo.timeBetween(project, 0, player._range().start) : 0);
       playBtn.textContent = "■";
       playBtn.classList.add("on");
     }
@@ -557,14 +701,14 @@
     toggleAddMenu(false);
     if (isLines()) {
       if (project.tracks.length >= L.MAX_LINES) return;
-      const line = L.addLine(project, type, type === "drums" ? "Drums" : name, preset);
+      const line = L.addLine(project, type, type === "drums" ? "Drums" : type === "audio" ? "Audio" : name, preset);
       SoundPad.LinesView.prefs.selected = line.id;      // the new line opens selected
       mountProject(project, LINES);
       previewSound(rtOf(line.id));
       return;
     }
     if (project.tracks.length >= P.MAX_TRACKS) return;
-    const trackName = type === "drums" ? "Drums" : name;
+    const trackName = type === "drums" ? "Drums" : type === "audio" ? "Audio" : name;
     const track = P.addTrack(project, type, trackName, preset);
     mountProject(project);
     setActive(track.id);
@@ -664,6 +808,7 @@
     tbDelete.disabled = project.tracks.length <= 1;
 
     pbTrackEl.textContent = "Parts";
+    partBarEl.querySelector(".partrow").classList.toggle("hidden", track.type === "audio");   // audio tracks have clips, not parts
     pbChipsEl.innerHTML = "";
     parts.forEach((part) => {
       const chip = document.createElement("button");
@@ -753,6 +898,14 @@
           await new Promise((r) => setTimeout(r, 350));
         }
         statusHint.textContent = `Exported ${stems.length} stems (24-bit, same length — drop them in at 0:00)`;
+        return;
+      }
+      if (fmt === "mp3") {
+        statusHint.textContent = "Rendering and encoding MP3…";
+        const r = await SoundPad.Export.mp3(project, { kbps: 320 });
+        SoundPad.Export.download(r.blob, `${name}.mp3`);
+        const m = Math.floor(r.seconds / 60), s = Math.round(r.seconds % 60);
+        statusHint.textContent = `Exported "${name}.mp3" (320 kbps) · ${m}:${String(s).padStart(2, "0")} · ${Number.isFinite(r.lufs) ? r.lufs.toFixed(1) + " LUFS" : "silent"} · ${(r.blob.size / 1048576).toFixed(1)} MB`;
         return;
       }
       const bits = fmt === "wav24" ? 24 : 16;
@@ -862,7 +1015,7 @@
     else if (!song) step = 0;
     else step = (isLines() ? L.range(project) : P.songRange(project)).start;
     const bar = Math.floor(step / P.BAR) + 1;
-    const beat = Math.floor((step % P.BAR) / 4) + 1;
+    const beat = Math.floor((step % P.BAR) / SoundPad.Meter.beat) + 1;
     const what = isLines() ? "Lines" : song ? "Song" : player.patternPart()?.name || "Part";
     posEl.textContent = `${what} · Bar ${bar} · ${beat}`;
     posEl.title = isLines() ? "Playing every line together" : song ? "Playing the whole song" : `Playing only "${what}" (this track's open part)`;
@@ -906,6 +1059,15 @@
     bpmInput.value = engine.bpm;
     project.bpm = engine.bpm;
   });
+  meterInput.addEventListener("change", () => {
+    const m = SoundPad.Meter.parse(meterInput.value);
+    if (!m) { meterInput.value = SoundPad.Meter.label(); statusHint.textContent = "Time signature: like 4/4, 3/4, 6/8, 7/8, 5/4 (bottom number 2, 4, 8 or 16)"; return; }
+    showStopped();
+    project.meter = m;
+    mountProject(project);                   // every grid / ruler redraws with the new bar length
+    history.check();
+    statusHint.textContent = `Time signature ${SoundPad.Meter.label()}: a bar is ${SoundPad.Meter.bar} sixteenths — notes stay where they are`;
+  });
   swingInput.addEventListener("change", () => {
     project.swing = P.clampSwing(swingInput.value);
     swingInput.value = project.swing;
@@ -942,6 +1104,9 @@
     get mode() { return mode; },
     switchMode,
     get mixerView() { return mixerView; },
+    checkpoint: () => history.check(),         // record an undo step after an async edit (imports…)
+    midi: { note: (k, v) => midiNote(k, v), off: (k) => midiNoteOff(k) },
+    finishTake,
     get tracks() { return rts; },
     player,
     engine,
@@ -953,8 +1118,63 @@
   undoBtn.addEventListener("click", undo);
   redoBtn.addEventListener("click", redo);
 
+  // --- MIDI keyboard ---------------------------------------------------
+  /** A MIDI note → the open editor (the selected line, or the open track). Drums: General MIDI map. */
+  function midiNote(key, vel) {
+    if (recordArmed) setTimeout(() => history.check(), 50);   // recorded notes → undoable (no DOM event fires)
+    const gm = SoundPad.Midi.GM_DRUMS[key];
+    const t0 = engine.ctx ? engine.ctx.currentTime : 0;
+    const hold = (p) => Promise.resolve(p).then((note) => { if (note) midiHeld.set(key, { note, t0 }); });
+    if (active === LINES && linesView) {
+      const row = linesView.selectedRow;
+      if (!row) return;
+      if (row.drums) { if (gm) linesView.playLive(row, gm, vel); }
+      else hold(linesView.playLive(row, key, vel));
+      return;
+    }
+    const rt = activeRt();
+    if (!rt || !rt.view) return;
+    if (rt.track.type === "drums") { if (gm) rt.view.playLive(gm); }
+    else hold(rt.view.playLive(key, vel));
+  }
+
+  /** Recorded MIDI notes being held: key → { note, t0 }. Note-off = the note's real length. */
+  const midiHeld = new Map();
+  function midiNoteOff(key) {
+    const h = midiHeld.get(key);
+    if (!h) return;
+    midiHeld.delete(key);
+    const steps = (engine.ctx.currentTime - h.t0) / engine.stepDuration(0);
+    h.note.len = Math.max(1, Math.round(steps));
+    if (linesView) linesView._drawAll();
+    const rt = activeRt();
+    if (rt && rt.view && rt.view.refresh) rt.view.refresh();
+    setTimeout(() => history.check(), 0);
+  }
+  const midiBtn = $("midiBtn");
+  const showMidi = (names) => {
+    midiBtn.classList.toggle("on", names.length > 0);
+    midiBtn.title = names.length ? `MIDI: ${names.join(", ")}` : "MIDI connected, but no device is plugged in";
+  };
+  midiBtn.addEventListener("click", async () => {
+    try {
+      await engine.init();
+      SoundPad.Midi.onDevices = showMidi;
+      SoundPad.Midi.onNoteOff = midiNoteOff;
+      const names = await SoundPad.Midi.connect(midiNote);
+      showMidi(names);
+      statusHint.textContent = names.length
+        ? `MIDI: ${names.join(", ")} — it plays the open line / track (REC records it)`
+        : "MIDI is on — plug in a keyboard (it's picked up automatically)";
+    } catch (err) {
+      statusHint.textContent = `MIDI unavailable: ${err.message || err}`;
+    }
+  });
+  if (!SoundPad.Midi.supported) midiBtn.disabled = true;
+
   // The sample folders first (sampled kits, sampler presets, IRs), so songs that use them load right.
   SoundPad.Samples.scan().then(() => {
+    SoundPad.Reference.restore();
     mountProject(P.create());
     history.reset();
     renderLibrary();

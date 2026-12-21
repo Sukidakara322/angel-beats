@@ -129,7 +129,7 @@ SoundPad.LengthRuler = class LengthRuler {
     g.font = "600 11px Segoe UI, system-ui, sans-serif";
     g.textBaseline = "middle";
     for (let s = 0; s < steps; s++) {
-      if (s % 4) continue;
+      if (s % SoundPad.Meter.beat) continue;
       const x = Math.round(this._boundaryX(s));
       const bar = s % P.BAR === 0;
       g.fillStyle = bar ? "#5a6472" : "#2f3844";

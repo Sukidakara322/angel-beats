@@ -34,12 +34,19 @@
       <button id="undoBtn" class="tbtn" title="Undo (Ctrl+Z)" disabled>↶</button>
       <button id="redoBtn" class="tbtn" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
 
+      <button id="midiBtn" class="tbtn" title="Connect a MIDI keyboard / pad controller: it plays (and records into) the open line or track">🎹 MIDI</button>
+
       <span class="position" id="position">Bar 1 · 1</span>
 
       <label class="ctrl">
         <span>Tempo</span>
         <input id="bpm" type="number" min="40" max="240" value="120" />
         <em>BPM</em>
+      </label>
+
+      <label class="ctrl" title="Time signature of the whole song: 4/4, 3/4, 6/8, 7/8, 5/4… (tempo changes: Automation → Song · Tempo)">
+        <span>Time</span>
+        <input id="meter" type="text" value="4/4" maxlength="5" spellcheck="false" style="width: 46px" />
       </label>
 
       <label class="ctrl" title="Swing: pushes every off-beat 16th late. 50 = straight, 58 = light groove, 66 = triplet shuffle, 75 = hard shuffle">
@@ -105,6 +112,7 @@
           <select id="exportFmt" class="export-fmt" title="What to export">
             <option value="wav16">WAV 16-bit (release)</option>
             <option value="wav24">WAV 24-bit (mastering)</option>
+            <option value="mp3">MP3 320 kbps (sharing)</option>
             <option value="stems">Stems — one WAV per track</option>
           </select>
           <button id="exportBtn" class="tbtn" title="Render the whole song (with the mix and effects) to WAV">⬇ Export</button>
@@ -121,9 +129,11 @@
   </footer>
 
   <script src="js/engine.js"></script>
+  <script src="js/timing.js"></script>
   <script src="js/loudness.js"></script>
   <script src="js/samples.js"></script>
   <script src="js/mix.js"></script>
+  <script src="js/automation.js"></script>
   <script src="js/instruments.js"></script>
   <script src="js/perform.js"></script>
   <script src="js/drums.js"></script>
@@ -131,8 +141,10 @@
   <script src="js/guitar.js"></script>
   <script src="js/bass-guitar.js"></script>
   <script src="js/sampler.js"></script>
+  <script src="js/audio-track.js"></script>
   <script src="js/project.js"></script>
   <script src="js/lines.js"></script>
+  <script src="js/arrange.js"></script>
   <script src="js/player.js"></script>
   <script src="js/export.js"></script>
   <script src="js/param-panel.js"></script>
@@ -140,11 +152,16 @@
   <script src="js/length-ruler.js"></script>
   <script src="js/drum-view.js"></script>
   <script src="js/piano-roll.js"></script>
+  <script src="js/audio-view.js"></script>
+  <script src="js/automation-lane.js"></script>
   <script src="js/song-view.js"></script>
   <script src="js/lines-view.js"></script>
   <script src="js/mixer-view.js"></script>
   <script src="js/store.js"></script>
   <script src="js/history.js"></script>
+  <script src="js/midi.js"></script>
+  <script src="js/recorder.js"></script>
+  <script src="js/reference.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -50,7 +50,9 @@ SoundPad.SongView = class SongView {
    * @param {function} o.onOpenPart(trackId, partId)
    * @param {function} o.onPickPart(trackId)  the lane's selected part changed
    */
-  constructor({ root, project, tracks, onOpenPart, onPickPart }) {
+  constructor({ root, project, tracks, onOpenPart, onPickPart, onConvert, onArranged }) {
+    this.onConvert = onConvert;
+    this.onArranged = onArranged;
     this.root = root;
     this.project = project;
     this.tracks = tracks;
@@ -84,26 +86,28 @@ SoundPad.SongView = class SongView {
 
   /** Remember zoom / snap / lane size (and, for this session, the scroll position). */
   _savePrefs() {
-    const keep = { zoom: this.pps, snap: this.snap, laneSize: this.laneSize };
-    SoundPad.SongView.prefs = { ...keep, scrollX: this.scrollX };
+    const old = SoundPad.SongView.prefs || {};
+    const keep = { zoom: this.pps, snap: this.snap, laneSize: this.laneSize, autoOpen: !!old.autoOpen };
+    SoundPad.SongView.prefs = { ...keep, scrollX: this.scrollX, autoTarget: old.autoTarget };
     try { localStorage.setItem("soundpad.songView", JSON.stringify(keep)); } catch { /* storage blocked */ }
   }
 
   /** Snap unit in steps for the current zoom when snap is Auto: the finest grid that's ≥ 8 px wide. */
   get autoSnap() {
     if (this.pps >= 8) return 1;
-    if (this.pps * 4 >= 8) return 4;
-    return 16;
+    if (this.pps * SoundPad.Meter.beat >= 8) return SoundPad.Meter.beat;
+    return SoundPad.Meter.bar;
   }
 
   /** Snap unit for this pointer event (Alt = no snap → single steps). */
   _unit(e) {
     if (e && e.altKey) return 1;
-    return this.snap === "auto" ? this.autoSnap : this.snap;
+    if (this.snap === "auto") return this.autoSnap;
+    return this.snap === 16 ? SoundPad.Meter.bar : this.snap === 4 ? SoundPad.Meter.beat : this.snap;   // menu values 16 / 4 = bar / beat
   }
 
   _snapName(unit) {
-    return unit === 16 ? "Bar" : unit === 4 ? "Beat" : "1/16";
+    return unit === SoundPad.Meter.bar ? "Bar" : unit === SoundPad.Meter.beat ? "Beat" : "1/16";
   }
 
   build() {
@@ -136,6 +140,12 @@ SoundPad.SongView = class SongView {
               <button class="tbtn small" data-act="fit" title="Zoom to show the whole song">Fit song</button>
             </div>
             <button class="tbtn small" data-act="unloop" title="Play the whole song">Clear loop</button>
+            <div class="zoom" title="Arrange the whole song (clips, automation and markers move together)">
+              <button class="tbtn small" data-act="marker" title="Add / rename / delete a marker (Intro, Verse, Chorus…)">Markers…</button>
+              <button class="tbtn small" data-act="insBars" title="Insert empty bars (everything after them moves right)">+ Bars</button>
+              <button class="tbtn small" data-act="delBars" title="Delete bars (everything after them moves left)">− Bars</button>
+              <button class="tbtn small" data-act="toLines" title="Write this song out as a Lines project (every clip becomes notes on its track's line)">→ Lines</button>
+            </div>
           </div>
         </div>
         <p class="song-hint">Click a lane to drop its selected part (Shift+click drops on top of another clip) · drag a clip to move it · drag its right edge to repeat or shorten · Ctrl+drag to copy · hold Alt to ignore snap · right-click to delete · double-click to edit · drag on the ruler to loop (click it to clear)</p>
@@ -145,6 +155,14 @@ SoundPad.SongView = class SongView {
             <canvas class="tl-canvas" data-role="canvas"></canvas>
             <div class="hbar" data-role="hbar"><div data-role="hbarInner"></div></div>
           </div>
+        </div>
+        <div class="tl-wrap tl-auto" data-role="autoRow">
+          <div class="tl-heads auto-label">
+            <button class="tbtn small auto-toggle" data-act="autoToggle" title="Show / hide the automation lane — values that change over the song">Automation</button>
+            <select class="auto-sel" data-role="autoSel" title="What the lane changes (● = has points)"></select>
+            <button class="tbtn small" data-act="autoClear" title="Remove every point of this lane">✕</button>
+          </div>
+          <div class="tl-main" data-role="autoMain"><canvas class="auto-lane" data-role="auto"></canvas></div>
         </div>
       </section>`;
     const q = (r) => this.root.querySelector(`[data-role="${r}"]`);
@@ -175,6 +193,39 @@ SoundPad.SongView = class SongView {
     this.root.querySelector('[data-act="zoomIn"]').addEventListener("click", () => this.zoom(1));
     this.root.querySelector('[data-act="zoomOut"]').addEventListener("click", () => this.zoom(-1));
     this.root.querySelector('[data-act="fit"]').addEventListener("click", () => this.fitSong());
+    const ask = (text, def) => {
+      const v = prompt(text, String(def));
+      const n = v === null ? NaN : parseInt(v, 10);
+      return Number.isFinite(n) && n >= 1 ? n : null;
+    };
+    const arranged = () => { this.render(); if (this.onArranged) this.onArranged(); };
+    this.root.querySelector('[data-act="marker"]').addEventListener("click", () => {
+      const bar = ask("Marker at bar… (an existing marker's bar renames / deletes it)", this.project.timeline.loop ? Math.floor(this.project.timeline.loop.start / SoundPad.Meter.bar) + 1 : 1);
+      if (bar === null) return;
+      const step = (bar - 1) * SoundPad.Meter.bar, old = this.P.markers(this.project).find((m) => m.step === step);
+      const name = prompt(old ? "Rename the marker (empty = delete it)" : "Name it (Intro, Verse, Chorus…)", old ? old.name : "Verse");
+      if (name === null) return;
+      if (old) { if (name.trim()) old.name = name.trim().slice(0, 24); else this.P.removeMarker(this.project, old.id); }
+      else if (name.trim()) this.P.addMarker(this.project, step, name.trim());
+      this.draw();
+    });
+    this.root.querySelector('[data-act="insBars"]').addEventListener("click", () => {
+      const at = ask("Insert empty bars before bar…", 1);
+      if (at === null) return;
+      const n = ask("How many bars?", 4);
+      if (n === null) return;
+      SoundPad.Arrange.insertBars(this.project, at - 1, n);
+      arranged();
+    });
+    this.root.querySelector('[data-act="delBars"]').addEventListener("click", () => {
+      const from = ask("Delete bars starting at bar…", 1);
+      if (from === null) return;
+      const n = ask("How many bars?", 1);
+      if (n === null) return;
+      SoundPad.Arrange.deleteBars(this.project, from - 1, n);
+      arranged();
+    });
+    this.root.querySelector('[data-act="toLines"]').addEventListener("click", () => this.onConvert && this.onConvert());
     this.unloopBtn = this.root.querySelector('[data-act="unloop"]');
     this.unloopBtn.addEventListener("click", () => { this.P.clearLoop(this.project); this.render(); });
 
@@ -193,6 +244,40 @@ SoundPad.SongView = class SongView {
       this.draw();
     });
 
+    // Automation lane under the timeline: any track's volume / pan / filters / sends, or the master.
+    const A = SoundPad.Automation;
+    this.autoRow = q("autoRow");
+    this.autoSel = q("autoSel");
+    this.auto = new SoundPad.AutomationLane(q("auto"), {
+      project: this.project,
+      target: () => this._autoTarget(),
+      x: (s) => this._x(s),
+      toStep: (px) => (px + this.scrollX) / this.pps,
+      clipLeft: 0,
+      snap: () => this._unit({ altKey: false }),
+      maxStep: () => this.P.MAX_SONG_STEPS,
+      onChange: () => this._renderAutoSel(),
+    });
+    this.autoSel.addEventListener("change", () => {
+      SoundPad.SongView.prefs.autoTarget = this.autoSel.value;
+      this.auto.draw();
+    });
+    this.root.querySelector('[data-act="autoToggle"]').addEventListener("click", () => {
+      const pr = SoundPad.SongView.prefs;
+      pr.autoOpen = !pr.autoOpen;
+      this._savePrefs();
+      this._renderAutoSel();
+      this._resize();
+    });
+    this.root.querySelector('[data-act="autoClear"]').addEventListener("click", () => {
+      const t = this._autoTarget(), lane = A.lane(this.project, t);
+      if (!lane || !lane.points.length) return;
+      if (!confirm(`Remove the ${lane.points.length} automation point(s) of this lane?`)) return;
+      A.removeLane(this.project, t);
+      this._renderAutoSel();
+      this.auto.draw();
+    });
+
     this._ro = new ResizeObserver(() => this._resize());
     this._ro.observe(this.mainEl);
     // Window height changes don't resize the timeline's box, but Auto lanes follow them.
@@ -206,8 +291,52 @@ SoundPad.SongView = class SongView {
   /** Full refresh: lane headers, sizes, status, canvas. */
   render() {
     this._renderHeads();
+    this._renderAutoSel();
     this._resize();
     this._renderStatus();
+  }
+
+  // --- Automation strip ---------------------------------------------------
+
+  _autoTarget() {
+    const A = SoundPad.Automation, t = SoundPad.SongView.prefs.autoTarget;
+    const ok = t && (t === A.MASTER || t === A.TEMPO || this.project.tracks.some((tr) => t.startsWith(tr.id + ":")) ||
+      this.P.buses(this.project).some((b) => t.startsWith(b.id + ":")));
+    return ok ? t : A.target(this.project.tracks[0].id, "volume");
+  }
+
+  _renderAutoSel() {
+    if (!this.autoSel) return;
+    const A = SoundPad.Automation, pr = SoundPad.SongView.prefs;
+    const has = (t) => { const l = A.lane(this.project, t); return l && l.points.length ? "● " : ""; };
+    this.autoSel.innerHTML = "";
+    const owners = [...this.project.tracks, ...this.P.buses(this.project)];
+    owners.forEach((tr) => {
+      const grp = document.createElement("optgroup");
+      grp.label = tr.type === "bus" ? `Bus: ${tr.name}` : tr.name;
+      const opts = A.TRACK_PARAMS.map((param) => [param, A.PARAMS[param].label])
+        .concat(tr.type === "bus" ? [] : A.instrumentParams(tr).map(([param, label]) => [param, `Sound: ${label}`]));
+      opts.forEach(([param, label]) => {
+        const o = document.createElement("option");
+        o.value = A.target(tr.id, param);
+        o.textContent = `${has(o.value)}${tr.name} · ${label}`;
+        grp.appendChild(o);
+      });
+      this.autoSel.appendChild(grp);
+    });
+    [[A.MASTER, "Master · Volume"], [A.TEMPO, "Song · Tempo (BPM changes)"]].forEach(([v, text]) => {
+      const m = document.createElement("option");
+      m.value = v;
+      m.textContent = `${has(v)}${text}`;
+      this.autoSel.appendChild(m);
+    });
+    this.autoSel.value = this._autoTarget();
+    const open = !!pr.autoOpen;
+    this.autoRow.classList.toggle("closed", !open);
+    const btn = this.root.querySelector('[data-act="autoToggle"]');
+    btn.textContent = open ? "Automation ▾" : "Automation ▸";
+    const n = A.lanes(this.project).filter((l) => l.points.length).length;
+    btn.title = `${n} automation lane${n === 1 ? "" : "s"} in this song · click to ${open ? "hide" : "show"} the lane`;
   }
 
   _resize() {
@@ -226,6 +355,10 @@ SoundPad.SongView = class SongView {
     this.canvas.style.height = h + "px";
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
+    if (this.auto) {
+      if (SoundPad.SongView.prefs.autoOpen) this.auto.resize(w);
+      else this.auto.W = 0;
+    }
     this._layout();
     this.draw();
   }
@@ -319,6 +452,28 @@ SoundPad.SongView = class SongView {
         name.appendChild(sound);
       }
 
+      if (track.type === "audio") {
+        // An audio lane: arm for recording (no parts to pick).
+        const rec = SoundPad.audioRec;
+        const arm = document.createElement("button");
+        arm.className = "ms arm" + (rec && rec.armedId === track.id ? " on" : "");
+        arm.textContent = "● Arm";
+        arm.title = "Arm: with ● REC on, ▶ records your input into this track · open the track's tab to import audio";
+        arm.addEventListener("click", async () => { if (rec) { await rec.toggleArm(track.id); this._renderHeads(); } });
+        const mute = document.createElement("button");
+        mute.className = "ms mute"; mute.textContent = "M"; mute.title = "Mute";
+        mute.addEventListener("click", () => { track.mute = !track.mute; this._renderLaneStates(); });
+        const solo = document.createElement("button");
+        solo.className = "ms solo"; solo.textContent = "S"; solo.title = "Solo";
+        solo.addEventListener("click", () => { track.solo = !track.solo; this._renderLaneStates(); });
+        const ctrls = document.createElement("div");
+        ctrls.className = "tl-lane-ctrls";
+        ctrls.append(arm, mute, solo);
+        head.append(name, ctrls);
+        this.headsEl.appendChild(head);
+        return;
+      }
+
       const pick = document.createElement("select");
       pick.className = "tl-pick";
       pick.title = "Part to drop with a click";
@@ -379,7 +534,8 @@ SoundPad.SongView = class SongView {
   }
 
   _fmt(step) {
-    const bar = Math.floor(step / 16) + 1, beat = Math.floor((step % 16) / 4) + 1, st = step % 4;
+    const BR = SoundPad.Meter.bar, BT = SoundPad.Meter.beat;
+    const bar = Math.floor(step / BR) + 1, beat = Math.floor((step % BR) / BT) + 1, st = step % BT;
     return st ? `${bar}.${beat}.${st + 1}` : beat > 1 ? `${bar}.${beat}` : `${bar}`;
   }
 
@@ -402,6 +558,7 @@ SoundPad.SongView = class SongView {
 
   draw() {
     if (!this.W) return;
+    if (this.auto) this.auto.draw();          // same zoom / scroll as the timeline
     const P = this.P, p = this.project;
     const g = this.g, W = this.W, RH = this.RULER_H, LH = this.LANE_H, pps = this.pps;
     const H = RH + this.tracks.length * LH;
@@ -434,7 +591,8 @@ SoundPad.SongView = class SongView {
     // Grid lines: bars, beats and single steps (each when there is room); numbers on the ruler.
     const firstStep = Math.max(0, Math.floor(this.scrollX / pps));
     const lastStep = Math.ceil((this.scrollX + W) / pps);
-    const beatPx = 4 * pps, barPx = 16 * pps;
+    const BR = SoundPad.Meter.bar, BT = SoundPad.Meter.beat;
+    const beatPx = BT * pps, barPx = BR * pps;
     // Number every 1, 2, 4, 8… bars (whatever leaves ~34px per label): 1, 5, 9, 13 reads musically.
     const need = Math.ceil(34 / barPx);
     const labelEvery = [1, 2, 4, 8, 16, 32, 64].find((n) => n >= need) || 64;
@@ -443,9 +601,9 @@ SoundPad.SongView = class SongView {
     g.font = "600 11px Segoe UI, system-ui, sans-serif";
     g.textBaseline = "middle";
     for (let s = firstStep; s <= lastStep; s++) {
-      const isBar = s % 16 === 0, isBeat = s % 4 === 0;
+      const isBar = s % BR === 0, isBeat = s % BT === 0;
       if (!isBar && !(isBeat && beatPx >= 9) && pps < 6) continue;
-      if (isBar && barPx < 6 && (s / 16) % 4) continue;   // far out: a line every 4 bars only
+      if (isBar && barPx < 6 && (s / BR) % 4) continue;   // far out: a line every 4 bars only
       const x = Math.round(this._x(s));
       g.fillStyle = isBar ? "#2f3844" : isBeat ? "#1f252e" : "#1a1f27";
       g.fillRect(x, RH, 1, H - RH);
@@ -454,7 +612,7 @@ SoundPad.SongView = class SongView {
         g.fillRect(x, RH - 6, 1, 6);
       }
       if (isBar) {
-        const bar = s / 16;
+        const bar = s / BR;
         g.fillStyle = "#39424f";
         g.fillRect(x, bar % labelEvery === 0 ? 8 : 18, 1, RH);
         if (bar % labelEvery === 0) {
@@ -476,11 +634,29 @@ SoundPad.SongView = class SongView {
       g.fillRect(lx + lw - 2, RH - 9, 2, 8);
     }
 
+    // Markers: a flag on the ruler + a faint line down the lanes.
+    g.font = "600 10px Segoe UI, system-ui, sans-serif";
+    P.markers(p).forEach((m) => {
+      const x = Math.round(this._x(m.step));
+      if (x < -120 || x > W) return;
+      const tw = g.measureText(m.name).width + 8;
+      g.fillStyle = "rgba(255, 209, 102, 0.35)";
+      g.fillRect(x, RH, 1, H - RH);
+      g.fillStyle = "#ffd166";
+      g.fillRect(x, 0, 2, RH);
+      g.fillStyle = "rgba(255, 209, 102, 0.92)";
+      g.fillRect(x + 2, 0, tw, 13);
+      g.fillStyle = "#1a1405";
+      g.fillText(m.name, x + 6, 7);
+    });
+    g.font = "600 11px Segoe UI, system-ui, sans-serif";
+
     // Clips (earlier first, so later clips are drawn on top — they also win in playback).
     const anySolo = p.tracks.some((t) => t.solo);
     this.tracks.forEach(({ track, instrument }, i) => {
       const y = RH + i * LH;
-      P.clipsOf(p, track.id)
+      if (track.type === "audio") this._drawAudioLane(track, y, i);
+      else P.clipsOf(p, track.id)
         .sort((a, b) => a.start - b.start)
         .forEach((clip) => this._drawClip(clip, instrument, y));
       if (track.mute || (anySolo && !track.solo)) {
@@ -630,6 +806,39 @@ SoundPad.SongView = class SongView {
     return x <= right + 2 && right - x <= 7;
   }
 
+  // --- Audio lanes ---------------------------------------------------------
+
+  _audioClipX(c) {
+    return [this._x(c.start), this._x(SoundPad.Tempo.clipEnd(this.project, c))];
+  }
+
+  _drawAudioLane(track, y, i) {
+    const g = this.g, LH = this.LANE_H, W = this.W;
+    const color = SoundPad.PART_COLORS[i % SoundPad.PART_COLORS.length];
+    let waiting = false;
+    (track.audio || []).forEach((c) => {
+      const [x0, x1] = this._audioClipX(c);
+      if (x1 < 0 || x0 > W) return;
+      g.fillStyle = color;
+      g.globalAlpha = 0.25;
+      g.fillRect(x0, y + 3, x1 - x0, LH - 6);
+      g.globalAlpha = 1;
+      g.strokeStyle = color;
+      g.strokeRect(x0 + 0.5, y + 3.5, x1 - x0 - 1, LH - 7);
+      if (!SoundPad.AudioPeaks.draw(g, c, Math.max(0, x0), Math.min(W, x1), y + 14, LH - 18, (s) => x0 + (s / c.dur) * (x1 - x0), color)) waiting = true;
+      g.fillStyle = "#e6ebf2";
+      g.font = "600 11px Segoe UI, system-ui, sans-serif";
+      g.textBaseline = "top";
+      g.fillText(SoundPad.Samples.label(c.path), Math.max(0, x0) + 5, y + 4, Math.max(20, x1 - Math.max(0, x0) - 10));
+    });
+    if (waiting && !this._peakRetry) this._peakRetry = setTimeout(() => { this._peakRetry = null; this.draw(); }, 300);
+  }
+
+  _audioClipUnder(track, x) {
+    return (track.audio || []).filter((c) => { const [a, b] = this._audioClipX(c); return x >= a && x <= b; })
+      .sort((a, b) => b.start - a.start)[0] || null;
+  }
+
   _onDown(e) {
     if (!this.W) return;
     const P = this.P, p = this.project;
@@ -645,6 +854,14 @@ SoundPad.SongView = class SongView {
     }
     if (!h.rt) return;
     const track = h.rt.track;
+    if (track.type === "audio") {
+      // Audio clips: drag to move, right-click to delete (recording / import adds them).
+      const c = this._audioClipUnder(track, h.x);
+      if (!c) return;
+      if (e.button === 2) { track.audio = track.audio.filter((x) => x !== c); this._edited(); return; }
+      if (e.button === 0) this.drag = { mode: "audioMove", clip: c, grab: h.step - c.start };
+      return;
+    }
 
     if (e.button === 2) {
       this.drag = { mode: "erase", trackId: track.id };
@@ -699,6 +916,9 @@ SoundPad.SongView = class SongView {
       this._edited();
     } else if (d.mode === "erase") {
       this._eraseAt(h);
+    } else if (d.mode === "audioMove") {
+      const start = Math.max(0, this._snapRound(h.step - d.grab, unit));
+      if (start !== d.clip.start) { d.clip.start = start; this._edited(); }
     } else if (d.mode === "move") {
       const start = Math.max(0, this._snapRound(h.step - d.grab, unit));
       if (start !== d.clip.start) {
@@ -761,7 +981,7 @@ SoundPad.SongView = class SongView {
   /** Ghost outline of the clip a click would drop (empty spot, or anywhere with Shift). */
   _updateHover(h, unit, shift) {
     let next = null;
-    if (h.rt && (shift || !this._clipUnder(h.rt.track.id, h.step))) {
+    if (h.rt && h.rt.track.type !== "audio" && (shift || !this._clipUnder(h.rt.track.id, h.step))) {
       const part = this.P.currentPart(this.project, h.rt.track);
       if (part) {
         next = {

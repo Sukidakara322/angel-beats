@@ -42,9 +42,18 @@ SoundPad.Player = class Player {
     return this.mode !== "pattern";
   }
 
-  setProject(project, tracks) {
+  /** `groups` = the group buses' runtimes [{ track: bus, channel }] (automation can move them too). */
+  setProject(project, tracks, groups = []) {
     this.project = project;
     this.tracks = tracks;
+    this.groups = groups;
+    SoundPad.Meter.apply(project);
+    // Tempo changes: the clock asks how long each transport step lasts.
+    this.engine.stepDur = (step) => {
+      const p = this.project;
+      if (!p || !this.whole || !SoundPad.Tempo.changes(p)) return this.engine.secondsPerStep();
+      return SoundPad.Tempo.spsAt(p, this._range().start + step);
+    };
     // A Lines project only plays as "lines"; a Patterns project never does.
     const lines = SoundPad.Lines.isLines(project);
     if (lines && this.mode !== "lines") { this.mode = "lines"; this.trackId = null; }
@@ -62,6 +71,7 @@ SoundPad.Player = class Player {
     const changed = next !== this.mode || id !== this.trackId;
     this.mode = next;
     this.trackId = id;
+    if (next === "pattern" && changed) this.resetAutomation();   // a single part plays without the song's automation
     this.sync();
     if (changed && this.engine.isPlaying) this.engine.currentStep = 0;
   }
@@ -113,28 +123,40 @@ SoundPad.Player = class Player {
     const song = this.mode === "song", lines = this.mode === "lines";
     const range = this.whole ? this._range() : null;
     const songStep = this.whole ? range.start + step : -1;
-    const sps = this.engine.secondsPerStep();
+    const sps = this.engine.stepDuration(step);
     const anySolo = p.tracks.some((t) => t.solo);
     const locals = {};
     // Tracks that duck (sidechain) when their source plays.
     const duckers = this.tracks.filter((rt) => rt.channel && rt.track.fx && rt.track.fx.duckSource && rt.track.fx.duck > 0);
 
-    for (const { track, instrument } of this.tracks) {
+    for (const rt of this.tracks) {
+      const { track, instrument } = rt;
+      // Audio tracks (recordings / imported audio) play their clips (whole-song playback only).
+      if (track.type === "audio") {
+        locals[track.id] = this.whole ? songStep : -1;
+        const audible = this.whole && !track.mute && !(anySolo && !track.solo);
+        if (audible) {
+          try { this._playAudio(rt, songStep, step, time, sps, range); }
+          catch (err) { this.engine._report("error", `${track.name}: ${err.message || err}`, `audio:${track.id}`); }
+        }
+        continue;
+      }
       // room = steps until this part stops sounding here (notes are cut there,
       // so a long note can't ring over the next clip or past the loop's wrap).
       // `src` = what holds the notes: a part, or (Lines) the line itself.
       let src = null, local = -1, room = len - step;
+      // A muted (or not-soloed) track plays nothing — but in a stem render (duckFromMuted)
+      // it still fires its sidechain, so the ducked track's stem sounds like the mix.
+      const audible = !this.whole || (!track.mute && !(anySolo && !track.solo));   // a track tab ignores mute / solo
       if (lines) {
         locals[track.id] = songStep;
-        if (!track.mute && !(anySolo && !track.solo)) {
-          src = track;
-          local = songStep;
-          room = range.end - songStep;
-        }
+        src = track;
+        local = songStep;
+        room = range.end - songStep;
       } else {
         if (song) {
           const clip = P.clipAt(p, track.id, songStep);
-          if (clip && !track.mute && !(anySolo && !track.solo)) {
+          if (clip) {
             src = P.part(p, clip.partId);
             local = (songStep - clip.start) % P.partLength(src);
             room = Math.min(P.clipStopAt(p, clip, songStep), range.end) - songStep;
@@ -143,52 +165,117 @@ SoundPad.Player = class Player {
           src = P.currentPart(p, track);
           if (src) local = step;             // the loop IS the part
         }
-        locals[track.id] = src && src.id === track.currentPartId ? local : -1;
+        locals[track.id] = audible && src && src.id === track.currentPartId ? local : -1;
       }
       if (!src) continue;
       const part = src;
 
-      // Gate slightly short of the full length so repeated notes re-articulate.
-      const gate = (n) => Math.min(n.len, room) * sps - sps * 0.05;
-      const starts = part.notes.filter((n) => n.step === local);
-      if (!starts.length) continue;
+      // Notes starting inside this step — on it, or between 16ths (triplets, 1/32s:
+      // fractional steps). Notes starting together form a chord.
+      const inStep = part.notes.filter((n) => n.step >= local - 1e-6 && n.step < local + 1 - 1e-6);
+      if (!inStep.length) continue;
+      const groups = new Map();
+      inStep.forEach((n) => {
+        const k = Math.round(n.step * 6);
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(n);
+      });
+      for (const starts of groups.values()) this._playGroup(rt, part, starts, local, time, sps, room, audible, duckers, lines);
+    }
+    // Automation: every lane's ramp for this step (whole-song playback only).
+    if (this.whole && p.automation && p.automation.length) {
       try {
-        // Feel: swing pushes off-beat 16ths late; humanize adds a fixed per-note spread.
-        const R = SoundPad.Perform, fx = track.fx;
-        const swung = local % 2 === 1 ? R.swingDelay(p.swing, sps) : 0;
-        const now = this.engine.ctx.currentTime;
-        const at = (n) => {
-          const h = R.humanize(fx, track.id, local, n.key, n.vel);
-          return { t: Math.max(now, time + swung + h.dt), vel: h.vel };
-        };
-        let first;
-        if (starts.length > 1 && instrument.triggerChord) {
-          // Instruments that care (guitar strums) get the whole chord at once.
-          first = at(starts[0]);
-          const scale = first.vel / (starts[0].vel || SoundPad.DEFAULT_VEL);
-          instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: gate(n), vel: Math.min(1, n.vel * scale) })), first.t);
-        } else {
-          for (const n of starts) {
-            const a = at(n);
-            if (!first) first = a;
-            instrument.trigger(n.key, a.t, gate(n), a.vel);
-          }
-        }
-        // Sidechain: this track just played → duck the tracks keyed to it (a drum track: kicks only).
-        if (duckers.length && (track.type !== "drums" || starts.some((n) => n.key === "kick"))) {
-          for (const d of duckers) {
-            if (d.track.fx.duckSource === track.id) d.channel.duck(first.t, d.track.fx.duck, d.track.fx.duckRelease / 1000);
-          }
-        }
+        SoundPad.Automation.apply(p, this.tracks.concat(this.groups || []), this.engine, songStep, time, sps);
       } catch (err) {
-        // One track's bad note must not silence the others (or stop the clock).
-        const n = starts[0];
-        const where = lines ? track.name : `${track.name} › ${part.name}`;
-        this.engine._report("error", `${where}: ${err.message || err} (note ${n.key} at step ${n.step}, len ${n.len}, vel ${n.vel})`,
-          `error:${track.id}:${err.message}`);
+        this.engine._report("error", `automation: ${err.message || err}`, "automation");
       }
     }
     return { step, songStep, locals };
+  }
+
+  /**
+   * Notes that start together (`starts`, same position) inside step `local`.
+   * Gate slightly short of the full length so repeated notes re-articulate.
+   */
+  _playGroup(rt, part, starts, local, time, sps, room, audible, duckers, lines) {
+    const p = this.project, { track, instrument } = rt;
+    const pos = starts[0].step, frac = pos - local;
+    const gate = (n) => Math.max(0.02, Math.min(n.len, room - frac) * sps - sps * 0.05);
+    const R = SoundPad.Perform;
+    // Swing pushes off-beat 16ths late (only notes ON a 16th — not triplets).
+    const onGrid = Math.abs(frac) < 1e-6;
+    const swung = onGrid && local % 2 === 1 ? R.swingDelay(p.swing, sps) : 0;
+    const t0 = time + frac * sps + swung;
+    const kick = track.type !== "drums" || starts.some((n) => n.key === "kick");
+    if (!audible) {
+      if (this.duckFromMuted && duckers.length && kick) {
+        for (const d of duckers) if (d.track.fx.duckSource === track.id) d.channel.duck(t0, d.track.fx.duck, d.track.fx.duckRelease / 1000);
+      }
+      return;
+    }
+    try {
+      // Humanize: a fixed per-note spread of timing / velocity.
+      const fx = track.fx, now = this.engine.ctx.currentTime;
+      const at = (n) => {
+        const h = R.humanize(fx, track.id, pos, n.key, n.vel);
+        return { t: Math.max(now, t0 + h.dt), vel: h.vel };
+      };
+      let first;
+      if (starts.length > 1 && instrument.triggerChord) {
+        // Instruments that care (guitar strums) get the whole chord at once.
+        first = at(starts[0]);
+        const scale = first.vel / (starts[0].vel || SoundPad.DEFAULT_VEL);
+        instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: gate(n), vel: Math.min(1, n.vel * scale), art: n.art })), first.t);
+      } else {
+        for (const n of starts) {
+          const a = at(n);
+          if (!first) first = a;
+          instrument.trigger(n.key, a.t, gate(n), a.vel, n.art);
+        }
+      }
+      // Sidechain: this track just played → duck the tracks keyed to it (a drum track: kicks only).
+      if (duckers.length && kick) {
+        for (const d of duckers) if (d.track.fx.duckSource === track.id) d.channel.duck(first.t, d.track.fx.duck, d.track.fx.duckRelease / 1000);
+      }
+    } catch (err) {
+      // One track's bad note must not silence the others (or stop the clock).
+      const n = starts[0];
+      const where = lines ? track.name : `${track.name} › ${part.name}`;
+      this.engine._report("error", `${where}: ${err.message || err} (note ${n.key} at step ${n.step}, len ${n.len}, vel ${n.vel})`,
+        `error:${track.id}:${err.message}`);
+    }
+  }
+
+  /**
+   * An audio track at song step `songStep`: start the clips that begin in this
+   * step; on the first step of the playback / loop, also the clips already
+   * running there (from the right point). Every clip stops at the range's end.
+   */
+  _playAudio(rt, songStep, step, time, sps, range) {
+    const p = this.project, T = SoundPad.Tempo;
+    const clips = rt.track.audio || [];
+    if (!clips.length || !rt.instrument.play) return;
+    const untilEnd = T.timeBetween(p, songStep, range.end);
+    for (const c of clips) {
+      if (c.start >= songStep - 1e-6 && c.start < songStep + 1 - 1e-6) {
+        const at = time + (c.start - songStep) * sps;
+        rt.instrument.play(c, at, 0, untilEnd - (c.start - songStep) * sps);
+      } else if (step === 0 && c.start < songStep) {
+        const elapsed = T.timeBetween(p, c.start, songStep);
+        if (elapsed < c.dur) rt.instrument.play(c, time, elapsed, untilEnd);
+      }
+    }
+  }
+
+  /** Stop recordings that are still sounding (transport stopped). */
+  stopAudio() {
+    this.tracks.forEach((rt) => { if (rt.instrument && rt.instrument.stopAll) rt.instrument.stopAll(); });
+  }
+
+  /** Back to the mixer's own values (on stop, or when only a part plays). */
+  resetAutomation() {
+    if (!this.engine.ctx) return;
+    SoundPad.Automation.reset(this.tracks.concat(this.groups || []), this.engine);
   }
 
   /**
