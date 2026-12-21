@@ -28,6 +28,25 @@ SoundPad.Mix = {
   toGain(db) { return db <= this.FADER_MIN_DB + 0.05 ? 0 : Math.pow(10, db / 20); },
 
   /**
+   * Saturation curve: tanh with a little asymmetry (even harmonics = warmth).
+   * A WaveShaper only reads −1…1, so it covers real inputs up to ±SAT_RANGE:
+   * the signal goes in scaled by 1/SAT_RANGE (slope 1 near zero overall).
+   */
+  SAT_RANGE: 8,
+  satCurve() {
+    if (this._sat) return this._sat;
+    const n = 8192, c = new Float32Array(n), R = this.SAT_RANGE;
+    for (let i = 0; i < n; i++) {
+      const x = ((i / (n - 1)) * 2 - 1) * R;
+      const t = Math.tanh(x);
+      c[i] = Math.tanh(x + 0.08 * t * t);
+    }
+    const mid = c[Math.floor(n / 2)];                 // remove the DC the asymmetry adds at rest
+    for (let i = 0; i < n; i++) c[i] -= mid;
+    return (this._sat = c);
+  },
+
+  /**
    * A synthetic room: stereo noise with an exponential decay (−60 dB at
    * `seconds`) that gets darker as it fades, plus a short pre-delay.
    */
@@ -79,6 +98,16 @@ SoundPad.Channel = class Channel {
       return f;
     };
     n.input = ctx.createGain();
+    // Drive (saturation): a parallel tanh stage blended in — 0 = only the clean path.
+    n.satDry = ctx.createGain();
+    n.satPre = ctx.createGain();
+    n.sat = ctx.createWaveShaper();
+    n.sat.curve = SoundPad.Mix.satCurve();
+    n.sat.oversample = "2x";
+    n.satWet = ctx.createGain();
+    n.satOut = ctx.createGain();
+    n.input.connect(n.satDry).connect(n.satOut);
+    n.input.connect(n.satPre).connect(n.sat).connect(n.satWet).connect(n.satOut);
     n.lowCut = bq("highpass", 20);
     n.eqLow = bq("lowshelf", 120);
     n.eqMid = bq("peaking", 1000, 0.9);
@@ -88,7 +117,7 @@ SoundPad.Channel = class Channel {
     n.comp.attack.value = 0.005;
     n.comp.release.value = 0.2;
     n.makeup = ctx.createGain();
-    n.input.connect(n.lowCut).connect(n.eqLow).connect(n.eqMid).connect(n.eqHigh).connect(n.comp).connect(n.makeup);
+    n.satOut.connect(n.lowCut).connect(n.eqLow).connect(n.eqMid).connect(n.eqHigh).connect(n.comp).connect(n.makeup);
 
     // Chorus: the dry signal + two slowly wobbling short delays panned apart (width).
     n.dry = ctx.createGain();
@@ -137,6 +166,11 @@ SoundPad.Channel = class Channel {
     if (!n) return;
     const f = this.fx, tr = this.track, t = this.engine.ctx.currentTime;
     const set = (param, v) => (immediate ? (param.value = v) : param.setTargetAtTime(v, t, 0.015));
+    // Drive: push harder into the curve, pull the level back so louder ≠ "better".
+    const d = Math.min(1, Math.max(0, f.drive || 0));
+    set(n.satDry.gain, 1 - d);
+    set(n.satPre.gain, (1 + 14 * d) / SoundPad.Mix.SAT_RANGE);
+    set(n.satWet.gain, d / (1 + 4 * d));
     set(n.lowCut.frequency, f.lowCut);
     set(n.eqLow.gain, f.eqLow);
     set(n.eqMid.gain, f.eqMid);
@@ -227,14 +261,28 @@ SoundPad.FxBuses = class FxBuses {
     set(this.delayFb.gain, Math.min(0.9, mix.delayFeedback));
     set(this.delay.delayTime, Math.min(4, (SoundPad.Project.delayBeats(mix.delayTime) * 60) / bpm));
 
-    // A new room only when the size really changed (debounced while a slider drags).
+    // A real room (impulse response file from samples/ir/reverb) when one is picked and decoded.
+    const irPath = mix.reverbIr || "";
+    const irBuf = irPath ? SoundPad.Samples.get(irPath, this.ctx.sampleRate) : null;
+    if (irPath && !irBuf) {
+      SoundPad.Samples.load(irPath, this.ctx.sampleRate).then(() => this.engine.ctx === this.ctx && this.engine.applyMix()).catch(() => {});
+    }
+    if (irBuf) {
+      if (this.irSeconds !== irPath) {
+        clearTimeout(this._irTimer);
+        this.irSeconds = irPath;
+        this.reverb.buffer = irBuf;
+      }
+      return;
+    }
+    // Synthetic room: a new one only when the size really changed (debounced while a slider drags).
     if (mix.reverbSize !== this.irSeconds) {
       clearTimeout(this._irTimer);
       const build = () => {
         this.irSeconds = mix.reverbSize;
         this.reverb.buffer = SoundPad.Mix.makeImpulse(this.ctx, mix.reverbSize);
       };
-      if (immediate || this.irSeconds === null) build();
+      if (immediate || this.irSeconds === null || typeof this.irSeconds === "string") build();
       else this._irTimer = setTimeout(build, 150);
     }
   }

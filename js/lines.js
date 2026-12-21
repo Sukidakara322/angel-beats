@@ -43,6 +43,7 @@ SoundPad.Lines = {
       version: this.VERSION,
       name,
       bpm: 120,
+      swing: 50,
       mix: { ...this.P.MIX_DEFAULTS },
       loop: null,
       tracks: [],
@@ -180,6 +181,7 @@ SoundPad.Lines = {
       version: this.VERSION,
       name: p.name,
       bpm: p.bpm,
+      swing: p.swing,
       mix: { ...p.mix },
       loop: p.loop ? { ...p.loop } : null,
       lines: p.tracks.map((t) => ({
@@ -199,12 +201,13 @@ SoundPad.Lines = {
       version: this.VERSION,
       name: src.name || "",
       bpm: src.bpm || 120,
+      swing: P.clampSwing(src.swing),
       mix: { ...P.MIX_DEFAULTS, ...(src.mix && typeof src.mix === "object" ? src.mix : {}) },
       loop: null,
       tracks: [],
     };
     (Array.isArray(src.lines) ? src.lines : []).forEach((l) => {
-      const type = P.DEFAULT_PRESETS[l.type] ? l.type : "synth";
+      const type = l.type in P.DEFAULT_PRESETS ? l.type : "synth";
       p.tracks.push({
         id: l.id || P.uid("ln"),
         name: P._uniqueTrackName(p, (l.name || "Line").slice(0, 30)),

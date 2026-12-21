@@ -415,6 +415,7 @@ SoundPad.Instruments.register("synth", {
   editor: "PianoRollView",
   presets: SoundPad.SYNTH_PRESETS,
   defaultPreset: "growl-bass",
+  doubleable: true,
   create: (engine, channel, preset) => new SoundPad.Synth(engine, channel, preset),
   // Wide roll (C1–C7) for every preset; the keyboard starts where the preset sits.
   editorOptions: (track) => ({ low: 24, high: 96, base: SoundPad.synthPreset(track.preset).base }),

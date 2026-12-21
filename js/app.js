@@ -44,12 +44,48 @@
 
   const isLines = () => mode === "lines";
 
+  // --- Undo / redo ---------------------------------------------------
+  // Snapshots leave out pure view state, so opening another part or resizing a line adds no step.
+  const VIEW_KEYS = new Set(["currentPartId", "size"]);
+  const history = new SoundPad.History({
+    snapshot: () => JSON.stringify(isLines() ? L.toRecord(project) : project, (k, v) => (VIEW_KEYS.has(k) ? undefined : v)),
+    restore: (snap) => {
+      const next = isLines() ? L.fromRecord(JSON.parse(snap)) : P.fromRecord(JSON.parse(snap));
+      // Keep the view state the snapshot doesn't carry.
+      next.tracks.forEach((t) => {
+        const old = project.tracks.find((o) => o.id === t.id);
+        if (!old) return;
+        if (old.size) t.size = old.size;
+        if (old.currentPartId && next.parts && next.parts.some((x) => x.id === old.currentPartId && x.trackId === t.id)) {
+          t.currentPartId = old.currentPartId;
+        }
+      });
+      mountProject(next, active);
+    },
+    onChange: () => {
+      if (!undoBtn) return;
+      undoBtn.disabled = !history.canUndo;
+      redoBtn.disabled = !history.canRedo;
+    },
+  });
+  // After every gesture (once its handlers have run): record a step if the project changed.
+  const afterGesture = () => setTimeout(() => { if (project) history.check(); }, 0);
+  ["pointerup", "keyup", "change", "click"].forEach((ev) => document.addEventListener(ev, afterGesture, true));
+
+  function undo() {
+    if (history.undo()) statusHint.textContent = "Undone (Ctrl+Y redoes)";
+  }
+  function redo() {
+    if (history.redo()) statusHint.textContent = "Redone";
+  }
+
   // DOM refs
   const $ = (id) => document.getElementById(id);
   const playBtn = $("playBtn");
   const recBtn = $("recBtn");
   const clearBtn = $("clearBtn");
   const bpmInput = $("bpm");
+  const swingInput = $("swing");
   const volumeInput = $("volume");
   const statusHint = $("statusHint");
   const posEl = $("position");
@@ -64,6 +100,7 @@
   const songRoot = $("songView");
   const mixerRoot = $("mixerView");
   const exportBtn = $("exportBtn");
+  const exportFmt = $("exportFmt");
   const stageEl = $("stage");
   const partBarEl = $("partBar");
   const pbTrackEl = $("pbTrack");
@@ -84,6 +121,8 @@
   const linesTab = $("linesTab");
   const linesRoot = $("linesView");
   const modeBtns = [$("modePatterns"), $("modeLines")];
+  const undoBtn = $("undoBtn");
+  const redoBtn = $("redoBtn");
 
   const IDLE_HINT = "▶ / Space plays the open tab: a track's part, or the whole song";
   const LINES_HINT = "▶ / Space plays every line together · the keyboard plays the selected line";
@@ -119,6 +158,8 @@
     engine.setBpm(project.bpm);
     project.bpm = engine.bpm;
     bpmInput.value = engine.bpm;
+    project.swing = P.clampSwing(project.swing);
+    swingInput.value = project.swing;
     applyModeChrome();
 
     if (isLines()) return mountLines(prevActive);
@@ -126,7 +167,7 @@
     rts = project.tracks.map((track) => {
       const def = SoundPad.Instruments.get(track.type);
       const channel = new SoundPad.Channel(engine, track);   // reads the track's volume / pan / fx
-      const instrument = def.create(engine, channel, track.preset, track.params);
+      const instrument = SoundPad.makeInstrument(engine, channel, track);
 
       const root = document.createElement("div");
       root.className = "inst-view hidden";
@@ -207,7 +248,7 @@
     rts = project.tracks.map((track) => {
       const def = SoundPad.Instruments.get(track.type);
       const channel = new SoundPad.Channel(engine, track);
-      const instrument = def.create(engine, channel, track.preset, track.params);
+      const instrument = SoundPad.makeInstrument(engine, channel, track);
       return { track, channel, instrument };
     });
 
@@ -254,13 +295,15 @@
     if (next === mode) return;
     showStopped();
     toggleAddMenu(false);
-    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value };
+    history.check();
+    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
     const back = parked[next];
     parked[next] = null;
     currentSeqId = back ? back.seqId : null;
     seqNameInput.value = back ? back.name : "";
     if (back) mountProject(back.project, back.active);
     else mountProject(next === "lines" ? L.create() : P.create(), next === "lines" ? LINES : "");
+    history.unpark(back && back.history);
     renderLibrary();
   }
 
@@ -356,6 +399,7 @@
       showStopped();
     } else {
       player.sync();
+      if (engine.loudness) engine.loudness.reset();     // integrated LUFS = this playback
       engine.start();
       playBtn.textContent = "■";
       playBtn.classList.add("on");
@@ -413,7 +457,96 @@
       });
       addMenu.appendChild(col);
     });
+    addMenu.appendChild(buildImportColumn());
   }
+
+  /**
+   * "Import" column: bring real recordings in (saved into ./samples on the
+   * server, so they're there next time too). Without the server it explains why not.
+   */
+  function buildImportColumn() {
+    const col = document.createElement("div");
+    col.className = "am-col am-import";
+    col.innerHTML = "<h3>Import</h3>";
+    if (!SoundPad.Samples.available) {
+      const p = document.createElement("p");
+      p.className = "am-note";
+      p.textContent = "Samples need the local server — start Sound Pad with start.bat.";
+      col.appendChild(p);
+      return col;
+    }
+    const item = (text, title, opts, onFiles) => {
+      const b = document.createElement("button");
+      b.className = "am-item";
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener("click", () => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
+        if (opts.multiple) input.multiple = true;
+        if (opts.folder) input.webkitdirectory = true;
+        input.addEventListener("change", async () => {
+          const files = [...input.files];
+          if (!files.length) return;
+          toggleAddMenu(false);
+          statusHint.textContent = `Importing ${files.length} file${files.length === 1 ? "" : "s"}…`;
+          try {
+            await onFiles(files);
+          } catch (err) {
+            statusHint.textContent = `Import failed: ${err.message || err}`;
+          }
+          history.check();
+        });
+        input.click();
+      });
+      col.appendChild(b);
+    };
+
+    item("Sample → Sampler track…", "Any recording (a note, a hit, a vocal chop, a loop) played from the piano roll", {}, async ([file]) => {
+      const [path] = await SoundPad.Samples.upload(file, "user");
+      if (!path) throw new Error("not an audio file");
+      addTrack({ type: "sampler", preset: path, name: SoundPad.Samples.label(path) });
+      statusHint.textContent = `Imported "${file.name}" — set its Root note in Sound controls if it isn't a C`;
+    });
+    item("Drum kit folder…", "A folder of drum one-shots (kick, snare, hats, toms, cymbals…) → a sampled kit", { folder: true }, async (files) => {
+      const kit = ((files[0].webkitRelativePath || "").split("/")[0] || "Imported kit").slice(0, 60);
+      // A pad recognized only from its folder ("Kick/01.wav") gets the pad in its name ("kick 01.wav"):
+      // the kit is stored flat.
+      const audio = [];
+      files.filter((f) => SoundPad.Samples.AUDIO.test(f.name)).forEach((f) => {
+        if (SoundPad.drumPadFor(f.name)) { audio.push(f); return; }
+        const rel = (f.webkitRelativePath || "").split("/").slice(1, -1).join(" ");
+        const pad = rel && SoundPad.drumPadFor(rel);
+        if (pad) audio.push(new File([f], `${pad} ${f.name}`, { type: f.type }));
+      });
+      if (!audio.length) throw new Error("no drum samples recognized (name files kick, snare, hat…)");
+      await SoundPad.Samples.upload(audio, `drums/${kit}`);
+      const id = "smp:" + kit.replace(/[^\w .()+-]+/g, "_").trim();
+      const found = SoundPad.DRUM_KITS.find((k) => k.id === id);
+      addTrack({ type: "drums", preset: found ? found.id : "hard", name: "Drums" });
+      const pads = found ? Object.keys(found.samples).length : 0;
+      statusHint.textContent = `Imported kit "${kit}": ${audio.length} samples on ${pads} pads (missing pads use the synth kit)`;
+    });
+    item("Cabinet IR…", "Guitar / bass cabinet impulse responses → the amp's Cabinet control", { multiple: true }, async (files) => {
+      const paths = await SoundPad.Samples.upload(files, "ir/cab");
+      statusHint.textContent = `Imported ${paths.length} cabinet IR(s) — pick one in a guitar or bass track's Sound controls → Cabinet`;
+      rts.forEach((rt) => rt.panel && rt.panel.render());
+    });
+    item("Reverb IR…", "Room / hall / plate impulse responses → Mixer → Reverb → Room", { multiple: true }, async (files) => {
+      const paths = await SoundPad.Samples.upload(files, "ir/reverb");
+      statusHint.textContent = `Imported ${paths.length} reverb IR(s) — pick one in Mixer → Reverb → Room`;
+    });
+    return col;
+  }
+
+  /** After a sample scan: sampled kits, sampler presets and IR lists follow the ./samples folder. */
+  SoundPad.Samples.onScan(() => {
+    SoundPad.registerSampleKits();
+    SoundPad.refreshSamplerPresets();
+    SoundPad.refreshCabOptions();
+    buildAddMenu();
+  });
 
   function toggleAddMenu(open = addMenu.classList.contains("hidden")) {
     addMenu.classList.toggle("hidden", !open);
@@ -454,6 +587,9 @@
       // A short riff on the low E: E1 · E1 · G1 · E2.
       [[28, 0, 0.2], [28, 0.22, 0.2], [31, 0.44, 0.2], [40, 0.66, 0.7]].forEach(([key, at, dur]) =>
         rt.instrument.trigger(key, t + at, dur));
+    } else if (rt.track.type === "sampler") {
+      await rt.instrument.ready();
+      rt.instrument.trigger(SoundPad.samplerParams(rt.track.params).root, engine.ctx.currentTime + 0.02, 0.8);
     } else {
       const base = SoundPad.synthPreset(rt.track.preset).base;
       const root = base < 40 ? base + 12 : base;
@@ -599,16 +735,33 @@
         : "Nothing to export yet — place parts on the Song timeline first";
       return;
     }
-    const name = ((seqNameInput.value || project.name || "").trim() || "Sound Pad song").replace(/[\\/:*?"<>|]+/g, "_");
+    const safe = (s) => s.replace(/[\\/:*?"<>|]+/g, "_");
+    const name = safe((seqNameInput.value || project.name || "").trim() || "Sound Pad song");
+    const fmt = exportFmt.value;
     exportBtn.disabled = true;
     const label = exportBtn.textContent;
     exportBtn.textContent = "Rendering…";
     try {
-      const { blob, seconds, peak } = await SoundPad.Export.wav(project);
+      if (fmt === "stems") {
+        const stems = await SoundPad.Export.stems(project, {
+          bits: 24,
+          onProgress: (i, n, track) => { statusHint.textContent = `Rendering stem ${i + 1} / ${n}: ${track}…`; },
+        });
+        // One download per stem (the browser may ask once to allow several files).
+        for (const st of stems) {
+          SoundPad.Export.download(st.blob, `${name} - ${safe(st.name)}.wav`);
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        statusHint.textContent = `Exported ${stems.length} stems (24-bit, same length — drop them in at 0:00)`;
+        return;
+      }
+      const bits = fmt === "wav24" ? 24 : 16;
+      const { blob, seconds, peak, lufs } = await SoundPad.Export.wav(project, { bits });
       SoundPad.Export.download(blob, `${name}.wav`);
       const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
       const peakDb = peak > 0 ? (20 * Math.log10(peak)).toFixed(1) : "−∞";
-      statusHint.textContent = `Exported "${name}.wav" · ${m}:${String(s).padStart(2, "0")} · peak ${peakDb} dBFS`;
+      const lu = Number.isFinite(lufs) ? `${lufs.toFixed(1)} LUFS` : "silent";
+      statusHint.textContent = `Exported "${name}.wav" (${bits}-bit) · ${m}:${String(s).padStart(2, "0")} · ${lu} · peak ${peakDb} dBFS`;
     } catch (err) {
       statusHint.textContent = `Export failed: ${err.message || err}`;
       console.error(err);
@@ -625,10 +778,12 @@
     const kind = L.isLines(rec) ? "lines" : "patterns";
     if (kind !== mode) {
       showStopped();
-      parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value };
+      history.check();
+      parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
       parked[kind] = null;
     }
     mountProject(kind === "lines" ? L.fromRecord(rec) : P.fromRecord(rec), kind !== mode ? (kind === "lines" ? LINES : "") : undefined);
+    history.reset();          // a loaded song starts with a clean history
     currentSeqId = rec.id;
     seqNameInput.value = project.name;
     renderLibrary();
@@ -751,6 +906,10 @@
     bpmInput.value = engine.bpm;
     project.bpm = engine.bpm;
   });
+  swingInput.addEventListener("change", () => {
+    project.swing = P.clampSwing(swingInput.value);
+    swingInput.value = project.swing;
+  });
   volumeInput.addEventListener("input", () => engine.setVolume(parseFloat(volumeInput.value)));
 
   saveBtn.addEventListener("click", saveCurrent);
@@ -761,6 +920,8 @@
     const k = e.key.toLowerCase();
     // Ctrl / Cmd combinations are editing shortcuts (Lines: copy / paste…) — never play, record or notes.
     if (e.ctrlKey || e.metaKey) {
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
+      if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); return; }
       if (active === LINES && linesView.handleKey(k, e)) e.preventDefault();
       return;
     }
@@ -786,11 +947,17 @@
     engine,
   };
 
-  buildAddMenu();
   storeNoteEl.textContent = SoundPad.Store.backendLabel();
   storeNoteEl.classList.toggle("warn", !SoundPad.Store.useServer);
   engine.setVolume(parseFloat(volumeInput.value));
-  mountProject(P.create());
-  renderLibrary();
-  drawLoop();
+  undoBtn.addEventListener("click", undo);
+  redoBtn.addEventListener("click", redo);
+
+  // The sample folders first (sampled kits, sampler presets, IRs), so songs that use them load right.
+  SoundPad.Samples.scan().then(() => {
+    mountProject(P.create());
+    history.reset();
+    renderLibrary();
+    drawLoop();
+  });
 })();

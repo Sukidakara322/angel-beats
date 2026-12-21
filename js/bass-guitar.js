@@ -32,6 +32,7 @@ SoundPad.BASS_GUITAR_PARAMS = [
   { group: "Amp", id: "mid", label: "Mid", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "Amp", id: "treble", label: "Treble", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "Amp", id: "level", label: "Volume", type: "range", min: 0, max: 1.5, step: 0.01, unit: "%" },
+  { group: "Amp", id: "cab", label: "Cabinet", type: "dropdown", options: [["builtin", "Built-in"]] },
   { group: "Bass", id: "pickup", label: "Pickup", type: "select", options: [["neck", "Neck"], ["both", "Both"], ["bridge", "Bridge"]] },
   { group: "Bass", id: "style", label: "Play with", type: "select", options: [["pick", "Pick"], ["finger", "Fingers"]] },
   { group: "Bass", id: "bright", label: "Attack", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
@@ -41,7 +42,7 @@ SoundPad.BASS_GUITAR_PARAMS = [
 
 SoundPad.BASS_GUITAR_DEFAULTS = {
   dist: false, dirt: "grind", drive: 0.5, blend: 0.5, comp: 0.4,
-  bass: 0, mid: 0, treble: 0, level: 1,
+  bass: 0, mid: 0, treble: 0, level: 1, cab: "builtin",
   pickup: "both", style: "pick", bright: 0.6, sustain: 0.6,
   mute: false, strum: 5, strumDir: "down",
 };
@@ -173,9 +174,10 @@ SoundPad.BassGuitar = class BassGuitar extends SoundPad.Guitar {
     a.compOut.connect(a.lowLp1).connect(a.lowLp2).connect(a.lowMix).connect(a.bass);
     a.compOut.connect(a.dirtHp1).connect(a.dirtHp2).connect(a.dirtPre).connect(a.dirtShaper)
       .connect(a.dirtPost).connect(a.dirtLp).connect(a.dirtMix).connect(a.bass);
-    a.bass.connect(a.mid).connect(a.treble)
-      .connect(a.cabHp).connect(a.cabThump).connect(a.cabLp1).connect(a.cabLp2)
-      .connect(a.level).connect(dest);
+    a.bass.connect(a.mid).connect(a.treble);
+    a.cabHp.connect(a.cabThump).connect(a.cabLp1).connect(a.cabLp2);
+    this._wireCab(a, a.treble, a.cabHp, a.cabLp2);
+    a.level.connect(dest);
 
     this.amp = a;
     this._applyAmp(true);
@@ -229,7 +231,8 @@ SoundPad.BassGuitar = class BassGuitar extends SoundPad.Guitar {
     set(a.treble.gain, p.treble);
     set(a.cabLp1.frequency, p.dist ? 4500 : 5500);
 
-    set(a.level.gain, p.level * 0.8);   // output trim: sits level with the other instruments
+    set(a.level.gain, p.level * 0.8 * 0.79);   // output trim (−2 dB more, measured): sits level with the other instruments
+    this._applyCab(set);
   }
 };
 
@@ -241,6 +244,7 @@ SoundPad.Instruments.register("bass-guitar", {
   menuRank: -1,                      // bass guitars first in the menu's Bass column
   params: SoundPad.BASS_GUITAR_PARAMS,
   effectiveParams: (track) => SoundPad.bassGuitarParams(track.preset, track.params),
+  doubleable: true,
   create: (engine, channel, preset, overrides) => new SoundPad.BassGuitar(engine, channel, preset, overrides),
   // B0 (5-string / drop tunings) … G4; keyboard starts at the low E string (E1).
   editorOptions: () => ({ low: 23, high: 67, base: 28 }),

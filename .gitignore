@@ -1,0 +1,9 @@
+# Sample libraries (drum kits, sampler sounds, impulse responses) are large binaries —
+# keep them out of git. The folders are created by server.js on start.
+samples/**/*.wav
+samples/**/*.mp3
+samples/**/*.ogg
+samples/**/*.flac
+samples/**/*.aif
+samples/**/*.aiff
+samples/**/*.m4a

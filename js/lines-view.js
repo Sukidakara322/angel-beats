@@ -22,6 +22,8 @@
  *   Ctrl + drag          → select the notes in a box (Shift + Ctrl + drag adds) · Ctrl + click = one note
  *   Shift + click a note → add it to / take it out of the selection · Ctrl + A = whole line
  *   drag a selected note → move the whole selection (time and pitch)
+ *   Shift + ↑/↓ → transpose the selection a semitone (Ctrl + Shift: an octave)
+ *   Shift + ←/→ → nudge it a 16th (Ctrl + Shift: a beat)
  *   Ctrl + C / X / V / D → copy / cut / paste / duplicate · Delete → delete · Esc → deselect
  *   Paste goes right after the selected block (the box you drew, silence included —
  *   or the notes rounded out to beats), so pressing Ctrl + V again keeps extending
@@ -1617,8 +1619,49 @@ SoundPad.LinesView = class LinesView {
     else inst.trigger(key, t, inst.liveDur ? 0.6 : 0.2, vel);
   }
 
+  /**
+   * Shift the selected notes: `semis` semitones (melodic lines only) and/or
+   * `steps` 16ths. Everything stays inside the line; notes the moved ones land
+   * on (same step + pitch) are replaced. Returns true if anything moved.
+   */
+  shiftSelection(semis, steps) {
+    const notes = this._selNotes();
+    const row = this._rowOf(this.sel.trackId);
+    if (!notes.length || !row) return false;
+    if (semis && row.drums) return false;
+    const MAX = this.L.MAX_STEPS;
+    const keys = row.keys.filter((k) => typeof k === "number");
+    const lo = Math.min(...keys), hi = Math.max(...keys);
+    let dK = semis || 0, dS = steps || 0;
+    if (dK) {
+      const kMin = Math.min(...notes.map((n) => n.key)), kMax = Math.max(...notes.map((n) => n.key));
+      dK = Math.max(lo - kMin, Math.min(hi - kMax, dK));
+    }
+    if (dS) {
+      const sMin = Math.min(...notes.map((n) => n.step)), eMax = Math.max(...notes.map((n) => n.step + n.len));
+      dS = Math.max(-sMin, Math.min(MAX - eMax, dS));
+    }
+    if (!dK && !dS) return false;
+    notes.forEach((n) => { n.step += dS; if (dK) n.key += dK; });
+    const moved = new Set(notes);
+    const taken = new Set(notes.map((n) => `${n.step}|${n.key}`));
+    row.rt.track.notes = row.rt.track.notes.filter((n) => moved.has(n) || !taken.has(`${n.step}|${n.key}`));
+    if (this.sel.region && dS) this.sel.region = { start: this.sel.region.start + dS, end: this.sel.region.end + dS };
+    if (dK) this._sound(row, notes[0].key, notes[0].vel);
+    this._edited(row, true);
+    this._renderSel();
+    return true;
+  }
+
   /** Computer keyboard → the selected line. Returns true if the key was used. */
   handleKey(k, e = {}) {
+    // Arrows move the selection: Shift + ↑/↓ = semitone, Ctrl + Shift + ↑/↓ = octave, Shift + ←/→ = one 16th.
+    if (e.shiftKey && k.startsWith("arrow") && this._selNotes().length) {
+      const big = e.ctrlKey || e.metaKey;
+      const by = { arrowup: [big ? 12 : 1, 0], arrowdown: [big ? -12 : -1, 0],
+                   arrowleft: [0, big ? -4 : -1], arrowright: [0, big ? 4 : 1] }[k];
+      if (by) { this.shiftSelection(by[0], by[1]); return true; }
+    }
     // Editing shortcuts. Any other Ctrl combination is left alone (and never plays a note).
     if (e.ctrlKey || e.metaKey) {
       const cmd = { a: () => this.selectAll(), c: () => this.copy(), x: () => this.cut(),

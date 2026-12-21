@@ -39,6 +39,8 @@ SoundPad.ParamPanel = class ParamPanel {
     if (item.unit === "ms") return v + " ms";
     if (item.unit === "Hz") return v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + " kHz" : v + " Hz";
     if (item.unit === "s") return v.toFixed(1) + " s";
+    if (item.unit === "note") return SoundPad.midiName ? SoundPad.midiName(v) : String(v);
+    if (item.unit === "ct") return (v > 0 ? "+" : "") + v + " ct";
     return String(v);
   }
 

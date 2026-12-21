@@ -18,7 +18,10 @@
  *     effectiveParams?(track)     → preset values + the track's tweaks }
  *
  * Optional instrument extras: setParams(overrides), triggerChord(notes, time),
- * liveDur (how long a note rings when played from the keyboard).
+ * liveDur (how long a note rings when played from the keyboard),
+ * ready() → Promise (samples / impulse responses decoded; the WAV export waits for it).
+ * Registry extra: doubleable: true → the track can be double-tracked (js/perform.js).
+ * Build a track's instrument with SoundPad.makeInstrument(engine, channel, track).
  * ------------------------------------------------------------------ */
 window.SoundPad = window.SoundPad || {};
 

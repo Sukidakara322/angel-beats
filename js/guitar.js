@@ -33,6 +33,8 @@ SoundPad.GUITAR_PARAMS = [
   { group: "Amp", id: "mid", label: "Mid", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "Amp", id: "treble", label: "Treble", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "Amp", id: "level", label: "Volume", type: "range", min: 0, max: 1.5, step: 0.01, unit: "%" },
+  // Options = "Built-in" + every impulse response in samples/ir/cab (filled in by SoundPad.refreshCabOptions).
+  { group: "Amp", id: "cab", label: "Cabinet", type: "dropdown", options: [["builtin", "Built-in"]] },
   { group: "Guitar", id: "pickup", label: "Pickup", type: "select", options: [["neck", "Neck"], ["middle", "Middle"], ["bridge", "Bridge"]] },
   { group: "Guitar", id: "bright", label: "Pick attack", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Guitar", id: "sustain", label: "Sustain", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
@@ -42,7 +44,7 @@ SoundPad.GUITAR_PARAMS = [
 ];
 
 SoundPad.GUITAR_DEFAULTS = {
-  dist: false, drive: 0.3, bass: 0, mid: 0, treble: 0, level: 1,
+  dist: false, drive: 0.3, bass: 0, mid: 0, treble: 0, level: 1, cab: "builtin",
   pickup: "middle", bright: 0.55, sustain: 0.6,
   mute: false, strum: 12, strumDir: "down",
 };
@@ -59,8 +61,17 @@ SoundPad.GUITAR_PRESETS = [
   { id: "rock-lead", name: "Rock Lead", category: "Guitar",
     params: { dist: true, drive: 0.75, bass: 0, mid: 4, treble: 1, pickup: "neck", bright: 0.65, sustain: 0.95, strum: 0 } },
   { id: "metal", name: "Metal Rhythm", category: "Guitar",
-    params: { dist: true, drive: 0.95, bass: 4, mid: -5, treble: 3, pickup: "bridge", bright: 0.75, sustain: 0.7, mute: true, strum: 6 } },
+    params: { dist: true, drive: 0.95, bass: 4, mid: -5, treble: 3, pickup: "bridge", bright: 0.75, sustain: 0.7, mute: true, strum: 6, level: 1.3 } },
 ];
+
+/** Put the cabinet impulse responses found in samples/ir/cab into every amp's "Cabinet" control. */
+SoundPad.refreshCabOptions = () => {
+  const opts = [["builtin", "Built-in"], ...SoundPad.Samples.cabIRs().map((f) => [f, SoundPad.Samples.label(f)])];
+  [SoundPad.GUITAR_PARAMS, SoundPad.BASS_GUITAR_PARAMS].forEach((schema) => {
+    const cab = schema && schema.find((s) => s.id === "cab");
+    if (cab) cab.options = opts;
+  });
+};
 
 SoundPad.guitarPreset = (id) =>
   SoundPad.GUITAR_PRESETS.find((p) => p.id === id) || SoundPad.GUITAR_PRESETS[0];
@@ -367,12 +378,92 @@ SoundPad.Guitar = class Guitar {
 
     a.input.connect(a.cleanShaper).connect(a.cleanMix).connect(a.bass);
     a.input.connect(a.tight).connect(a.hump).connect(a.distShaper).connect(a.fizz).connect(a.distMix).connect(a.bass);
-    a.bass.connect(a.mid).connect(a.treble)
-      .connect(a.cabHp).connect(a.cabThump).connect(a.cabPresence).connect(a.cabLp1).connect(a.cabLp2)
-      .connect(a.level).connect(dest);
+    a.bass.connect(a.mid).connect(a.treble);
+    a.cabHp.connect(a.cabThump).connect(a.cabPresence).connect(a.cabLp1).connect(a.cabLp2);
+    this._wireCab(a, a.treble, a.cabHp, a.cabLp2);
+    a.level.connect(dest);
 
     this.amp = a;
     this._applyAmp(true);
+  }
+
+  /**
+   * The speaker cabinet: the built-in filter model (first … last) or a real
+   * impulse response (a recording of a cabinet + mic) through a convolver.
+   * Both are wired; the "Cabinet" control crossfades between them.
+   */
+  _wireCab(a, from, first, last) {
+    const ctx = this.ctx;
+    a.cabBuiltin = ctx.createGain();
+    a.cabConv = ctx.createConvolver();
+    a.cabIr = ctx.createGain();
+    a.cabIr.gain.value = 0;
+    a.cabPath = null;
+    from.connect(first);
+    last.connect(a.cabBuiltin).connect(a.level);
+    from.connect(a.cabConv).connect(a.cabIr).connect(a.level);
+  }
+
+  /** The chosen impulse response's path, or null for the built-in cabinet. */
+  _cabPath() {
+    const c = this.p.cab;
+    return c && c !== "builtin" ? c : null;
+  }
+
+  _applyCab(set) {
+    const a = this.amp, path = this._cabPath(), rate = this.ctx.sampleRate;
+    const buf = path ? SoundPad.Samples.get(path, rate) : null;        // a convolver needs the context's rate
+    if (path && !buf) {
+      // Not decoded yet: keep the built-in cabinet until it is, then switch.
+      SoundPad.Samples.load(path, rate).then(() => { if (this.amp && this._cabPath() === path) this._applyAmp(); }).catch(() => {});
+    }
+    if (buf && a.cabPath !== path) {
+      a.cabConv.normalize = false;           // levelled by _irTrim instead (must be set before the buffer)
+      a.cabConv.buffer = buf;
+      a.cabPath = path;
+      a.cabTrim = this._irTrim(buf, path);
+    }
+    set(a.cabBuiltin.gain, buf ? 0 : 1);
+    set(a.cabIr.gain, buf ? a.cabTrim : 0);
+  }
+
+  /**
+   * Gain that gives an impulse response the same average level as the built-in
+   * cabinet across the guitar's band (100 Hz – 5 kHz, log-spaced), so switching
+   * cabinets changes the tone, not the volume. IR files come at any level.
+   */
+  _irTrim(buf, path) {
+    const cache = (SoundPad.Guitar._irTrims = SoundPad.Guitar._irTrims || new Map());
+    const key = `${this.constructor.name}|${buf.sampleRate}|${path}`;
+    if (cache.has(key)) return cache.get(key);
+    const a = this.amp, N = 48;
+    const freqs = new Float32Array(N);
+    for (let i = 0; i < N; i++) freqs[i] = 100 * Math.pow(50, i / (N - 1));
+    // Built-in cabinet: product of its filters' responses.
+    const mag = new Float32Array(N).fill(1), m = new Float32Array(N), ph = new Float32Array(N);
+    [a.cabHp, a.cabThump, a.cabPresence, a.cabLp1, a.cabLp2].filter(Boolean).forEach((f) => {
+      f.getFrequencyResponse(freqs, m, ph);
+      for (let i = 0; i < N; i++) mag[i] *= m[i];
+    });
+    // The IR: a direct DFT at the same frequencies (first 0.5 s is plenty for a cabinet).
+    const h = buf.getChannelData(0), len = Math.min(h.length, Math.round(buf.sampleRate * 0.5));
+    let pb = 0, pi = 0;
+    for (let i = 0; i < N; i++) {
+      const w = (2 * Math.PI * freqs[i]) / buf.sampleRate;
+      let re = 0, im = 0;
+      for (let n = 0; n < len; n++) { re += h[n] * Math.cos(w * n); im -= h[n] * Math.sin(w * n); }
+      pi += re * re + im * im;
+      pb += mag[i] * mag[i];
+    }
+    const trim = pi > 0 ? Math.min(100, Math.sqrt(pb / pi)) : 1;
+    cache.set(key, trim);
+    return trim;
+  }
+
+  /** The WAV export waits for the cabinet impulse response to be decoded. */
+  async ready() {
+    const path = this._cabPath();
+    if (path && this.ctx) await SoundPad.Samples.load(path, this.ctx.sampleRate).catch(() => {});
   }
 
   /** Soft-clip curve with a little asymmetry (even harmonics, like a tube). */
@@ -410,7 +501,10 @@ SoundPad.Guitar = class Guitar {
     set(a.treble.gain, p.treble);
     set(a.cabLp1.frequency, p.dist ? 5000 : 6800);        // clean amps sound a bit more open
 
-    set(a.level.gain, p.level * (p.dist ? 1 : 1.1));
+    // Output trim −4 dB: measured on a standard phrase, the guitars were 5–6 dB louder than the
+    // synths / drums at the same fader — now a mix at 0 dB faders starts out balanced.
+    set(a.level.gain, p.level * (p.dist ? 1 : 1.1) * 0.63);
+    this._applyCab(set);
   }
 };
 
@@ -421,6 +515,7 @@ SoundPad.Instruments.register("guitar", {
   defaultPreset: "clean",
   params: SoundPad.GUITAR_PARAMS,
   effectiveParams: (track) => SoundPad.guitarParams(track.preset, track.params),
+  doubleable: true,
   create: (engine, channel, preset, overrides) => new SoundPad.Guitar(engine, channel, preset, overrides),
   // Guitar range (A1 for drop tunings … F#6); keyboard starts at the low E string.
   editorOptions: () => ({ low: 33, high: 90, base: 40 }),

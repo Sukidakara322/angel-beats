@@ -20,6 +20,7 @@ SoundPad.trackFxSchema = (project, track) => [
   { group: "EQ", id: "eqMid", label: "Mid", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
   { group: "EQ", id: "eqMidFreq", label: "Mid freq", type: "range", min: 200, max: 5000, step: 50, unit: "Hz" },
   { group: "EQ", id: "eqHigh", label: "High", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
+  { group: "Dynamics & width", id: "drive", label: "Drive", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Dynamics & width", id: "comp", label: "Compressor", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Dynamics & width", id: "chorus", label: "Chorus", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Sends", id: "reverb", label: "Reverb", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
@@ -29,6 +30,11 @@ SoundPad.trackFxSchema = (project, track) => [
       .map((t) => [t.id, t.type === "drums" ? `${t.name} (kick)` : t.name])] },
   { group: "Sidechain", id: "duck", label: "Amount", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Sidechain", id: "duckRelease", label: "Release", type: "range", min: 40, max: 600, step: 10, unit: "ms" },
+  ...(SoundPad.Instruments.get(track.type).doubleable
+    ? [{ group: "Performance", id: "double", label: "Double-track", type: "range", min: 0, max: 1, step: 0.01, unit: "%" }]
+    : []),
+  { group: "Performance", id: "humTime", label: "Humanize time", type: "range", min: 0, max: 30, step: 1, unit: "ms" },
+  { group: "Performance", id: "humVel", label: "Humanize velocity", type: "range", min: 0, max: 0.5, step: 0.01, unit: "%" },
 ];
 
 SoundPad.MixerView = class MixerView {
@@ -215,6 +221,9 @@ SoundPad.MixerView = class MixerView {
       ["REV", f.reverb > 0, `Reverb send ${Math.round(f.reverb * 100)}%`],
       ["DLY", f.delay > 0, `Delay send ${Math.round(f.delay * 100)}%`],
       ["SC", !!sc, sc ? `Ducked by ${sc.name}` : "Sidechain"],
+      ["DRV", f.drive > 0, "Drive (saturation)"],
+      ["DBL", f.double > 0, "Double-tracked"],
+      ["HUM", f.humTime > 0 || f.humVel > 0, "Humanized"],
     ];
     const box = el.querySelector(".mx-badges");
     box.innerHTML = "";
@@ -253,24 +262,39 @@ SoundPad.MixerView = class MixerView {
     const host = document.createElement("div");
     this.detailEl.appendChild(host);
 
-    if (key === "master") {
-      host.className = "param-panel mx-note";
-      host.innerHTML = `<div class="pp-head"><h3>Master</h3></div>
-        <p>Every track and both effect returns add up here, then go through a limiter that keeps the mix from clipping.
-        The Master fader sets the level of the whole mix — including the WAV export. (The Volume slider in the transport
-        only changes how loud you hear it.) If the master meter sits in the red a lot, pull some track faders down instead.</p>`;
-      return;
-    }
-
-    if (key === "reverb" || key === "delay") {
-      const schema = key === "reverb"
-        ? [{ group: "Reverb", id: "reverbSize", label: "Room size", type: "range", min: 0.4, max: 6, step: 0.1, unit: "s" }]
-        : [{ group: "Delay", id: "delayTime", label: "Time", type: "select", options: P.DELAY_TIMES.map(([k]) => [k, k]) },
-           { group: "Delay", id: "delayFeedback", label: "Feedback", type: "range", min: 0, max: 0.9, step: 0.01, unit: "%" }];
-      const ids = schema.map((s) => s.id);
+    if (key === "reverb" || key === "delay" || key === "master") {
+      const BUS = {
+        reverb: {
+          title: "Reverb (shared)",
+          ids: ["reverbIr", "reverbSize"],
+          schema: () => [
+            { group: "Reverb", id: "reverbIr", label: "Room", type: "dropdown",
+              options: [["", "Synthetic room"], ...SoundPad.Samples.reverbIRs().map((f) => [f, SoundPad.Samples.label(f)])] },
+            // A recorded room has its own length: the size slider is only for the synthetic one.
+            ...(this.project.mix.reverbIr ? [] : [{ group: "Reverb", id: "reverbSize", label: "Room size", type: "range", min: 0.4, max: 6, step: 0.1, unit: "s" }]),
+          ],
+        },
+        delay: {
+          title: "Delay (shared, synced to the tempo)",
+          ids: ["delayTime", "delayFeedback"],
+          schema: () => [
+            { group: "Delay", id: "delayTime", label: "Time", type: "select", options: P.DELAY_TIMES.map(([k]) => [k, k]) },
+            { group: "Delay", id: "delayFeedback", label: "Feedback", type: "range", min: 0, max: 0.9, step: 0.01, unit: "%" },
+          ],
+        },
+        master: {
+          title: "Master",
+          ids: ["glue", "loudness"],
+          schema: () => [
+            { group: "Master bus", id: "glue", label: "Glue", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
+            { group: "Master bus", id: "loudness", label: "Loudness", type: "range", min: 0, max: 12, step: 0.5, unit: "dB" },
+          ],
+        },
+      }[key];
+      const ids = BUS.ids;
       const panel = new SoundPad.ParamPanel(host, {
-        title: key === "reverb" ? "Reverb (shared)" : "Delay (shared, synced to the tempo)",
-        schema,
+        title: BUS.title,
+        schema: BUS.schema,
         values: () => this.project.mix,
         edited: () => ids.some((id) => this.project.mix[id] !== P.MIX_DEFAULTS[id]),
         texts: { edited: "edited — saved with the song", clean: "default", reset: "Reset" },
@@ -285,6 +309,7 @@ SoundPad.MixerView = class MixerView {
         },
       });
       panel.render();
+      if (key === "master") this._renderLoudness();
       return;
     }
 
@@ -300,16 +325,51 @@ SoundPad.MixerView = class MixerView {
       onChange: (id, value, commit) => {
         P.setTrackFx(this.project, rt.track.id, id, value);
         rt.channel.update();
+        if (id === "double" && rt.instrument.updateDouble) rt.instrument.updateDouble();
         if (commit) { panel.render(); strip.refreshBadges(); }
       },
       onReset: () => {
         P.resetTrackFx(this.project, rt.track.id);
         rt.channel.update();
+        if (rt.instrument.updateDouble) rt.instrument.updateDouble();
         panel.render();
         strip.refreshBadges();
       },
     });
     panel.render();
+  }
+
+  /** Master: the loudness readout (filled in by the meter loop) + what the numbers mean. */
+  _renderLoudness() {
+    const box = document.createElement("div");
+    box.className = "mx-loud";
+    box.innerHTML = `
+      <div class="mx-loud-row">
+        <div><span class="mx-loud-v" data-l="shortTerm">—</span><em>LUFS short-term</em></div>
+        <div><span class="mx-loud-v" data-l="integrated">—</span><em>LUFS integrated (since ▶)</em></div>
+        <div><span class="mx-loud-v" data-l="gr">0.0</span><em>dB limiting</em></div>
+      </div>
+      <p>Every track and both effect returns add up here → <b>Glue</b> (a gentle bus compressor that makes the mix sit together)
+        → <b>Loudness</b> (how hard the mix is pushed into the limiter) → a look-ahead limiter that holds every peak at −1 dBFS.
+        Targets: about <b>−14 LUFS</b> for streaming, <b>−10…−8</b> for a loud rock / metal master. If the limiting goes past
+        ~6 dB a lot, the mix starts to flatten and pump — pull Loudness back or tame the loudest track instead.
+        The Master fader and these controls are part of the WAV export; the transport's Volume slider is not.</p>`;
+    this.detailEl.appendChild(box);
+    this.loudEls = Object.fromEntries([...box.querySelectorAll("[data-l]")].map((el) => [el.dataset.l, el]));
+  }
+
+  _drawLoudness() {
+    if (this.selected !== "master" || !this.loudEls || !this.engine.loudness) return;
+    const now = performance.now();
+    if (this._loudT && now - this._loudT < 100) return;       // 10× a second is plenty
+    this._loudT = now;
+    const r = this.engine.loudness.read();
+    const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
+    this.loudEls.shortTerm.textContent = fmt(r.shortTerm);
+    this.loudEls.integrated.textContent = fmt(r.integrated);
+    const gr = -20 * Math.log10(Math.max(1e-4, this.engine.gainReduction || 1));
+    this.loudEls.gr.textContent = gr.toFixed(1);
+    this.loudEls.gr.classList.toggle("hot", gr > 6);
   }
 
   // --- Meters ----------------------------------------------------------
@@ -327,6 +387,7 @@ SoundPad.MixerView = class MixerView {
       if (!this.root.offsetParent) { this._raf = null; return; }
       this._raf = requestAnimationFrame(tick);
       this._drawMeters();
+      this._drawLoudness();
     };
     this._raf = requestAnimationFrame(tick);
   }

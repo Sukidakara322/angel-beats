@@ -64,6 +64,45 @@ SoundPad.DRUM_KITS = [
 
 SoundPad.drumKit = (id) => SoundPad.DRUM_KITS.find((k) => k.id === id) || SoundPad.DRUM_KITS[0];
 
+/** Pad ids, in the order of the pads. */
+SoundPad.DRUM_PADS = ["kick", "snare", "clap", "hat", "open", "ltom", "mtom", "htom", "rim", "cow", "ride", "crash"];
+
+/**
+ * Which pad a sample file is for, from its name: "kick.wav", "BD 02.wav",
+ * "HiHat Open.wav", "Floor Tom_v3.wav"… → "kick" / "open" / "ltom", or null.
+ */
+SoundPad.drumPadFor = (name) => {
+  const f = String(name).toLowerCase().replace(/\.[a-z0-9]+$/, "");
+  const w = (s) => new RegExp(`(^|[^a-z])(${s})([^a-z]|$)`).test(f);
+  const has = (s) => new RegExp(s).test(f);
+  if ((has("hat") || w("hh")) && (has("open") || w("oh|ohh|op"))) return "open";
+  for (const id of ["open", "kick", "snare", "clap", "hat", "ltom", "mtom", "htom", "rim", "cow", "ride", "crash"]) {
+    if (f.startsWith(id)) return id;
+  }
+  if (w("ohh|oh")) return "open";
+  if (has("hat") || w("hh|chh|ch")) return "hat";
+  if (has("kick") || w("bd|kd") || has("bass ?drum")) return "kick";
+  if (has("snare") || w("sd|sn")) return "snare";
+  if (has("clap") || w("cp")) return "clap";
+  if (has("rim") || has("stick")) return "rim";
+  if (has("cow")) return "cow";
+  if (has("ride")) return "ride";
+  if (has("crash|china|splash|cymbal")) return "crash";
+  if (has("floor|low ?tom|tom ?(1|lo)|ftom")) return "ltom";
+  if (has("high ?tom|hi ?tom|rack ?tom ?1|tom ?(3|hi)")) return "htom";
+  if (has("tom")) return "mtom";
+  return null;
+};
+
+/** Add every kit found in samples/drums to the kit list (called after each sample scan). */
+SoundPad.registerSampleKits = () => {
+  const kits = SoundPad.DRUM_KITS;
+  for (let i = kits.length - 1; i >= 0; i--) if (kits[i].samples) kits.splice(i, 1);
+  SoundPad.Samples.drumKits(SoundPad.drumPadFor).forEach(({ name, pads }) => {
+    kits.push({ id: "smp:" + name, name: `${name} (sampled)`, category: "Drums", voices: {}, samples: pads });
+  });
+};
+
 SoundPad.DrumKit = class DrumKit {
   constructor(engine, channel, kitId) {
     this.engine = engine;
@@ -108,6 +147,7 @@ SoundPad.DrumKit = class DrumKit {
       v[voice] = { ...defaults, ...(this.kit.voices[voice] || {}) };
     });
     this.v = v;
+    if (this.kit.samples) this.ready().catch(() => {});      // start decoding right away
     if (this.toneNodes) this.toneNodes.forEach((n) => n.disconnect());
     this.toneIn = null;
     this.toneNodes = null;
@@ -133,10 +173,48 @@ SoundPad.DrumKit = class DrumKit {
     this.toneIn = nodes[0];
   }
 
+  /** Everything a sampled kit needs, decoded (the WAV export waits for this). */
+  async ready() {
+    if (this.kit.samples) await SoundPad.Samples.loadAll(Object.values(this.kit.samples).flat(2));
+  }
+
+  /**
+   * A sampled kit's hit: the velocity picks the layer (soft … hard), files in a
+   * layer alternate. A closed hat chokes a ringing open hat, like a real one.
+   * Returns false if the pad has no sample (yet) — the synth voice plays instead.
+   */
+  _sample(id, time, vel) {
+    const layers = this.kit.samples && this.kit.samples[id];
+    if (!layers || !layers.length) return false;
+    const li = Math.min(layers.length - 1, Math.floor(Math.max(0, vel) * layers.length));
+    const files = layers[li];
+    this._rr = (this._rr || 0) + 1;
+    const buf = SoundPad.Samples.get(files[this._rr % files.length]);
+    if (!buf) return false;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const g = ctx.createGain();
+    // With velocity layers the sample itself gets softer, so the gain changes less.
+    const vg = SoundPad.velToGain(vel);
+    g.gain.value = layers.length > 1 ? Math.sqrt(vg) : vg;
+    src.connect(g).connect(this.out);
+    if ((id === "hat" || id === "open") && this._openHat && this._openHat.until > time) {
+      const og = this._openHat.g.gain;
+      og.setValueAtTime(og.value, time);
+      og.setTargetAtTime(0, time, 0.012);
+      this._openHat = null;
+    }
+    if (id === "open") this._openHat = { g, until: time + buf.duration };
+    src.start(time);
+    return true;
+  }
+
   /** Instrument contract. Drums ignore duration (one-shots). */
   trigger(id, time, durSec, vel = SoundPad.DEFAULT_VEL) {
     const d = this.byId[id];
     if (!d) return;
+    if (this.kit.samples && this._sample(id, time, vel)) return;
     let out = this.out;
     const gain = SoundPad.velToGain(vel);
     if (gain !== 1) {

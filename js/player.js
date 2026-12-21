@@ -153,16 +153,31 @@ SoundPad.Player = class Player {
       const starts = part.notes.filter((n) => n.step === local);
       if (!starts.length) continue;
       try {
+        // Feel: swing pushes off-beat 16ths late; humanize adds a fixed per-note spread.
+        const R = SoundPad.Perform, fx = track.fx;
+        const swung = local % 2 === 1 ? R.swingDelay(p.swing, sps) : 0;
+        const now = this.engine.ctx.currentTime;
+        const at = (n) => {
+          const h = R.humanize(fx, track.id, local, n.key, n.vel);
+          return { t: Math.max(now, time + swung + h.dt), vel: h.vel };
+        };
+        let first;
         if (starts.length > 1 && instrument.triggerChord) {
           // Instruments that care (guitar strums) get the whole chord at once.
-          instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: gate(n), vel: n.vel })), time);
+          first = at(starts[0]);
+          const scale = first.vel / (starts[0].vel || SoundPad.DEFAULT_VEL);
+          instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: gate(n), vel: Math.min(1, n.vel * scale) })), first.t);
         } else {
-          for (const n of starts) instrument.trigger(n.key, time, gate(n), n.vel);
+          for (const n of starts) {
+            const a = at(n);
+            if (!first) first = a;
+            instrument.trigger(n.key, a.t, gate(n), a.vel);
+          }
         }
         // Sidechain: this track just played → duck the tracks keyed to it (a drum track: kicks only).
         if (duckers.length && (track.type !== "drums" || starts.some((n) => n.key === "kick"))) {
           for (const d of duckers) {
-            if (d.track.fx.duckSource === track.id) d.channel.duck(time, d.track.fx.duck, d.track.fx.duckRelease / 1000);
+            if (d.track.fx.duckSource === track.id) d.channel.duck(first.t, d.track.fx.duck, d.track.fx.duckRelease / 1000);
           }
         }
       } catch (err) {

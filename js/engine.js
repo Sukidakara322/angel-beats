@@ -45,6 +45,7 @@ SoundPad.Engine = class Engine {
     }
     const Ctx = window.AudioContext || window.webkitAudioContext;
     this.ctx = new Ctx();
+    await Engine.loadWorklets(this.ctx);
     this._buildGraph();
     if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
     this._lastClock = { t: this.ctx.currentTime, at: performance.now() };
@@ -52,27 +53,67 @@ SoundPad.Engine = class Engine {
   }
 
   /**
+   * Load the AudioWorklet modules (the look-ahead limiter) into a context.
+   * Returns false where worklets aren't available (page opened as a file):
+   * the master then falls back to a compressor-based limiter.
+   */
+  static async loadWorklets(ctx) {
+    if (!ctx.audioWorklet || location.protocol === "file:") return (ctx._spWorklets = false);
+    try {
+      await ctx.audioWorklet.addModule("js/limiter-worklet.js");
+      return (ctx._spWorklets = true);
+    } catch (err) {
+      console.warn("[Sound Pad audio] limiter worklet unavailable, using the fallback:", err);
+      return (ctx._spWorklets = false);
+    }
+  }
+
+  /**
    * The master section (shared by live playback and the offline export):
    *
-   *   master (sum of all channels + effect returns) → master fader → limiter → soft clipper
+   *   master (sum of all channels + effect returns) → master fader
+   *     → glue compressor (+ make-up) → loudness drive → look-ahead limiter (ceiling −1 dBFS)
+   *     → soft clipper (safety only: the limiter already keeps peaks under it)
    *     → live: monitor volume (the transport's Volume slider) → speakers
    *     → offline: straight to the render (the monitor knob isn't part of the song)
-   * The master meter taps the limiter's output (before the clipper), so overs show red.
+   * The master meter taps the limiter's output; the loudness meter (LUFS) taps the final output.
    */
   _buildGraph() {
     const ctx = this.ctx;
     this.master = ctx.createGain();
     this.masterFader = ctx.createGain();
 
-    // Bus limiter: glues a fuller mix together and stops many simultaneous
-    // hits from clipping harshly — part of what makes it sound "hard".
-    this.limiter = ctx.createDynamicsCompressor();
-    this.limiter.threshold.value = -3;
-    this.limiter.knee.value = 6;
-    this.limiter.ratio.value = 12;
-    this.limiter.attack.value = 0.003;
-    this.limiter.release.value = 0.25;
-    this.master.connect(this.masterFader).connect(this.limiter);
+    // Glue: a slow, gentle bus compressor that makes the tracks sit together (0 = off).
+    this.glue = ctx.createDynamicsCompressor();
+    this.glue.knee.value = 10;
+    this.glue.attack.value = 0.03;
+    this.glue.release.value = 0.25;
+    this.glueMakeup = ctx.createGain();
+    // Loudness: how hard the mix is pushed into the limiter.
+    this.drive = ctx.createGain();
+    // Headroom: every instrument peaks near 0 dBFS on its own, so the sum is trimmed before the
+    // master chain — the limiter then only catches peaks unless you push Loudness on purpose.
+    this.headroom = ctx.createGain();
+    this.headroom.gain.value = Math.pow(10, Engine.HEADROOM_DB / 20);
+    this.master.connect(this.headroom).connect(this.masterFader).connect(this.glue).connect(this.glueMakeup).connect(this.drive);
+
+    this.gainReduction = 1;            // limiter gain right now (1 = not limiting), for the meter
+    if (ctx._spWorklets) {
+      this.limiter = new AudioWorkletNode(ctx, "soundpad-limiter", {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+        channelCount: 2, channelCountMode: "explicit",
+      });
+      this.limiter.port.onmessage = (e) => { this.gainReduction = e.data; };
+    } else {
+      // Fallback (no worklets): a fast, hard compressor — lets brief peaks through to the clipper.
+      this.limiter = ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -3;
+      this.limiter.knee.value = 6;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.25;
+    }
+    this.drive.connect(this.limiter);
 
     // The compressor alone lets fast peaks through (+2 dBFS measured with 4 tracks at 0 dB),
     // which hard-clips the sound card and the WAV. A soft clipper after it is transparent up
@@ -86,6 +127,11 @@ SoundPad.Engine = class Engine {
     // No oversampling: its anti-alias filter rings past the ceiling (+0.3 dBFS measured with 4x).
     // The clipper only shapes brief peaks above −2 dBFS, so aliasing stays negligible.
     this.clipper.oversample = "none";
+    if (ctx._spWorklets) {
+      // The look-ahead limiter already holds every peak at −1 dBFS: the clipper passes audio untouched.
+      this.clipIn.gain.value = 1;
+      this.clipper.curve = null;
+    }
     this.limiter.connect(this.clipIn).connect(this.clipper);
 
     if (this.offline) {
@@ -99,6 +145,7 @@ SoundPad.Engine = class Engine {
       this._tap.fftSize = 2048;
       this._tapBuf = new Float32Array(this._tap.fftSize);
       this.limiter.connect(this._tap);
+      this.loudness = new SoundPad.LoudnessMeter(ctx, this.clipper);
     }
 
     this.buses = new SoundPad.FxBuses(this);
@@ -120,10 +167,11 @@ SoundPad.Engine = class Engine {
   }
 
   /** An engine that renders into an OfflineAudioContext (WAV export): no clock, no monitor, no meters. */
-  initOffline(ctx, mix) {
+  async initOffline(ctx, mix) {
     this.offline = true;
     this.ctx = ctx;
     this.mix = mix;
+    await Engine.loadWorklets(ctx);
     this._buildGraph();
   }
 
@@ -136,9 +184,16 @@ SoundPad.Engine = class Engine {
   /** Push the current mix settings into the graph (after a mixer edit). */
   applyMix(immediate = false) {
     if (!this.ctx || !this.buses) return;
-    const mix = this.mix || SoundPad.Project.MIX_DEFAULTS;
-    if (immediate) this.masterFader.gain.value = mix.master;
-    else this.masterFader.gain.setTargetAtTime(mix.master, this.ctx.currentTime, 0.02);
+    const mix = { ...SoundPad.Project.MIX_DEFAULTS, ...(this.mix || {}) };
+    const t = this.ctx.currentTime;
+    const set = (param, v) => (immediate ? (param.value = v) : param.setTargetAtTime(v, t, 0.02));
+    set(this.masterFader.gain, mix.master);
+    // Glue 0…1: threshold 0 → −20 dB, ratio 1.5 → 4, make-up ≈ half the expected reduction.
+    const g = Math.min(1, Math.max(0, mix.glue || 0));
+    set(this.glue.threshold, -20 * g);
+    set(this.glue.ratio, g > 0 ? 1.5 + 2.5 * g : 1);
+    set(this.glueMakeup.gain, Math.pow(10, (5 * g) / 20));
+    set(this.drive.gain, Math.pow(10, Math.min(12, Math.max(0, mix.loudness || 0)) / 20));
     this.buses.apply(mix, this.bpm, immediate);
   }
 
@@ -164,6 +219,7 @@ SoundPad.Engine = class Engine {
     this._suspendedKey = null;
     const old = this.ctx;
     this.ctx = this.master = this.masterFader = this.limiter = this.clipIn = this.clipper = this.monitor = this._tap = this.buses = this.noiseBuffer = null;
+    this.glue = this.glueMakeup = this.drive = this.loudness = this.headroom = null;
     if (old) await old.close().catch(() => {});
     await this.init();
   }
@@ -293,6 +349,9 @@ SoundPad.Engine = class Engine {
     return src;
   }
 };
+
+/** Trim on the summed mix before the master chain (see _buildGraph). */
+SoundPad.Engine.HEADROOM_DB = -6;
 
 // The per-track Channel (EQ, compressor, chorus, sidechain, fader, pan, sends)
 // and the shared Reverb / Delay buses live in js/mix.js.

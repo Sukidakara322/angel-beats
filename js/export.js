@@ -8,7 +8,8 @@
  * Mute / solo are respected (you export what you hear). The transport's
  * Volume slider is a monitor knob and is NOT part of the export.
  *
- *   const { blob, seconds } = await SoundPad.Export.wav(project)
+ *   const { blob, seconds, peak, lufs } = await SoundPad.Export.wav(project, { bits: 16 | 24 })
+ *   const stems = await SoundPad.Export.stems(project)   // [{ name, blob }], one per track
  * ------------------------------------------------------------------ */
 window.SoundPad = window.SoundPad || {};
 
@@ -17,30 +18,41 @@ SoundPad.Export = {
   LEAD_IN: 0.02,      // s of silence before bar 1
   MAX_TAIL: 6,        // s rendered after the song end for reverb / delay tails (trimmed when silent)
 
-  /** Render the song → { buffer: AudioBuffer, songEnd: seconds where the last bar ends }. */
-  async render(project, sampleRate = this.SAMPLE_RATE) {
+  /**
+   * Render the song → { buffer: AudioBuffer, songEnd: seconds where the last bar ends }.
+   *   only: a track id → render just that track (a stem; the other tracks are muted)
+   *   stem: true → no master glue / loudness push (the limiter still guards against overs)
+   */
+  async render(project, { sampleRate = this.SAMPLE_RATE, only = null, stem = false } = {}) {
     const P = SoundPad.Project, L = SoundPad.Lines;
     const lines = L.isLines(project);   // a Lines project: every line from bar 1
     const last = lines ? L.end(project) : P.songEnd(project);
     if (!last) throw new Error(lines ? "Nothing to export — write some notes first." : "The song is empty — place some parts on the timeline first.");
     const end = P._ceilBar(last);
+    const mix = { ...P.MIX_DEFAULTS, ...project.mix, ...(stem ? { glue: 0, loudness: 0 } : {}) };
+    const src = only
+      ? { ...project, tracks: project.tracks.map((t) => ({ ...t, mute: t.id !== only, solo: false })) }
+      : project;
+
+    // Samples the song uses must be decoded before the graph is built.
+    if (mix.reverbIr) await SoundPad.Samples.load(mix.reverbIr, sampleRate).catch(() => {});
 
     const engine = new SoundPad.Engine();
     engine.setBpm(project.bpm);
     const sps = engine.secondsPerStep();
     const songEnd = this.LEAD_IN + end * sps;
     const ctx = new OfflineAudioContext(2, Math.ceil((songEnd + this.MAX_TAIL) * sampleRate), sampleRate);
-    engine.initOffline(ctx, project.mix);
+    await engine.initOffline(ctx, mix);
 
-    const tracks = project.tracks.map((track) => {
-      const def = SoundPad.Instruments.get(track.type);
+    const tracks = src.tracks.map((track) => {
       const channel = new SoundPad.Channel(engine, track);
-      const instrument = def.create(engine, channel, track.preset, track.params);
+      const instrument = SoundPad.makeInstrument(engine, channel, track);
       return { track, channel, instrument };
     });
+    await Promise.all(tracks.map((t) => (t.instrument.ready ? t.instrument.ready() : null)));
     const player = new SoundPad.Player(engine);
     player.range = { start: 0, end };
-    player.setProject(project, tracks);
+    player.setProject(src, tracks);
     player.setMode(lines ? "lines" : "song");
     for (let s = 0; s < end; s++) player.onStep(s, this.LEAD_IN + s * sps);
 
@@ -58,40 +70,73 @@ SoundPad.Export = {
     return Math.min(buffer.length, min);
   },
 
-  /** 16-bit stereo PCM WAV of the first `frames` frames (short fade-out at the end). */
-  toWav(buffer, frames = buffer.length) {
-    const ch = buffer.numberOfChannels, sr = buffer.sampleRate;
+  /**
+   * Stereo PCM WAV of the first `frames` frames (short fade-out at the end).
+   * bits = 16 (with TPDF dither, the standard for CD / streaming) or 24 (for
+   * mastering / further mixing).
+   */
+  toWav(buffer, frames = buffer.length, bits = 16) {
+    const ch = buffer.numberOfChannels, sr = buffer.sampleRate, B = bits === 24 ? 3 : 2;
     const data = [...Array(ch)].map((_, c) => buffer.getChannelData(c));
-    const bytes = frames * ch * 2;
+    const bytes = frames * ch * B;
     const view = new DataView(new ArrayBuffer(44 + bytes));
     const str = (o, s) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
     str(0, "RIFF"); view.setUint32(4, 36 + bytes, true); str(8, "WAVE");
     str(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, ch, true);
-    view.setUint32(24, sr, true); view.setUint32(28, sr * ch * 2, true); view.setUint16(32, ch * 2, true); view.setUint16(34, 16, true);
+    view.setUint32(24, sr, true); view.setUint32(28, sr * ch * B, true); view.setUint16(32, ch * B, true); view.setUint16(34, bits === 24 ? 24 : 16, true);
     str(36, "data"); view.setUint32(40, bytes, true);
     const fade = Math.min(frames, Math.round(sr * 0.05));
+    const max = bits === 24 ? 8388607 : 32767;
+    const lsb = 1 / max;
     let o = 44;
     for (let i = 0; i < frames; i++) {
       const g = i >= frames - fade ? (frames - i) / fade : 1;
       for (let c = 0; c < ch; c++) {
-        const s = Math.max(-1, Math.min(1, data[c][i] * g));
-        view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-        o += 2;
+        let s = data[c][i] * g;
+        if (B === 2) s += (Math.random() - Math.random()) * lsb;     // TPDF dither (±1 LSB)
+        const v = Math.round(Math.max(-1, Math.min(1, s)) * max);
+        if (B === 2) view.setInt16(o, v, true);
+        else { view.setUint8(o, v & 0xff); view.setUint8(o + 1, (v >> 8) & 0xff); view.setUint8(o + 2, (v >> 16) & 0xff); }
+        o += B;
       }
     }
     return new Blob([view], { type: "audio/wav" });
   },
 
-  /** Render + encode. → { blob, seconds, peak } */
-  async wav(project) {
-    const { buffer, songEnd } = await this.render(project);
-    const frames = this._endFrame(buffer, songEnd);
+  _peak(buffer, frames) {
     let peak = 0;
     for (let c = 0; c < buffer.numberOfChannels; c++) {
       const d = buffer.getChannelData(c);
       for (let i = 0; i < frames; i++) peak = Math.max(peak, Math.abs(d[i]));
     }
-    return { blob: this.toWav(buffer, frames), seconds: frames / buffer.sampleRate, peak };
+    return peak;
+  },
+
+  /** Render + encode the whole mix. → { blob, seconds, peak, lufs } */
+  async wav(project, { bits = 16 } = {}) {
+    const { buffer, songEnd } = await this.render(project);
+    const frames = this._endFrame(buffer, songEnd);
+    const lufs = SoundPad.Loudness.integrated(buffer, frames).lufs;
+    return { blob: this.toWav(buffer, frames, bits), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), lufs };
+  },
+
+  /**
+   * One WAV per track (that plays anything), all the same length so they line up
+   * from 0:00 in any DAW. Effects and sends are included, the master glue /
+   * loudness are not. → [{ name, blob }]. `onProgress(i, n, name)` per stem.
+   */
+  async stems(project, { bits = 24, onProgress = null } = {}) {
+    const P = SoundPad.Project, L = SoundPad.Lines;
+    const lines = L.isLines(project);
+    const used = project.tracks.filter((t) => !t.mute && (lines ? t.notes.length : P.clipsOf(project, t.id).length));
+    const out = [];
+    for (let i = 0; i < used.length; i++) {
+      const t = used[i];
+      if (onProgress) onProgress(i, used.length, t.name);
+      const { buffer } = await this.render(project, { only: t.id, stem: true });
+      out.push({ name: t.name, blob: this.toWav(buffer, buffer.length, bits) });
+    }
+    return out;
   },
 
   /** Save a blob as a file (browser download). */

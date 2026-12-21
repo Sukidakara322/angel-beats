@@ -599,3 +599,18 @@ html, body {
   font-size: 12px; color: var(--muted);
 }
 .footer b { color: var(--text); font-weight: 600; }
+
+/* --- Production features (samples, master loudness, export) --- */
+.am-import { border-left: 1px solid var(--line); padding-left: 12px; }
+.am-note { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted); max-width: 180px; white-space: normal; }
+.export-fmt {
+  padding: 7px 8px; font-size: 13px; cursor: pointer;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+}
+.mx-loud { margin-top: 12px; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.mx-loud-row { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 10px; }
+.mx-loud-row > div { display: flex; flex-direction: column; }
+.mx-loud-v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent-2); }
+.mx-loud-v.hot { color: var(--accent); }
+.mx-loud-row em { font-style: normal; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+.mx-loud p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); max-width: 860px; }

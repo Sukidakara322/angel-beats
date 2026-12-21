@@ -38,7 +38,8 @@ SoundPad.Project = {
   MAX_PART_STEPS: 32 * 16,        // 32 bars
   MAX_SONG_STEPS: 999 * 16,
   MAX_TRACKS: 32,
-  DEFAULT_PRESETS: { drums: "hard", synth: "growl-bass", guitar: "clean", "bass-guitar": "metal-bass" },
+  // Every track type (a sampler's preset is its audio file, so it has no default).
+  DEFAULT_PRESETS: { drums: "hard", synth: "growl-bass", guitar: "clean", "bass-guitar": "metal-bass", sampler: null },
 
   /**
    * A track's mixer effects. Every value at its default = no effect.
@@ -46,18 +47,25 @@ SoundPad.Project = {
    *   comp 0…1 · chorus 0…1 · reverb/delay = send amounts 0…1
    *   duckSource = track id that ducks this one ("" = off; a drum track ducks on kicks only)
    *   duck 0…1 = how deep · duckRelease ms = how fast it comes back
+   *   Performance (applied when notes are played, see js/perform.js):
+   *   humTime ms = timing spread · humVel 0…1 = velocity spread
+   *   double 0…1 = double-tracking: a second take, the two panned apart by this much (0 = off)
+   *   drive 0…1 = saturation (tape-like warmth / grit) before the EQ
    */
   TRACK_FX_DEFAULTS: {
     lowCut: 20, eqLow: 0, eqMid: 0, eqMidFreq: 1000, eqHigh: 0,
     comp: 0, chorus: 0, reverb: 0, delay: 0,
     duckSource: "", duck: 0.6, duckRelease: 180,
+    humTime: 0, humVel: 0, double: 0, drive: 0,
   },
 
   /** Shared buses + master. Returns/master are linear gains; reverbSize in seconds. */
   MIX_DEFAULTS: {
     master: 1,
-    reverbReturn: 0.8, reverbSize: 2.2,
+    reverbReturn: 0.8, reverbSize: 2.2, reverbIr: "",
     delayReturn: 0.7, delayTime: "1/8d", delayFeedback: 0.35,
+    // Master section: glue = bus compressor 0…1, loudness = dB pushed into the limiter (0…12)
+    glue: 0, loudness: 0,
   },
 
   /** Delay times, synced to the tempo: [id, length in beats]. */
@@ -73,6 +81,7 @@ SoundPad.Project = {
       version: this.VERSION,
       name,
       bpm: 120,
+      swing: 50,
       tracks: [],
       parts: [],
       timeline: { clips: [], loop: null },
@@ -155,11 +164,17 @@ SoundPad.Project = {
   /** Does the track use any effect (anything off its default)? Sidechain counts once a source is set. */
   hasFx(track) {
     const d = this.TRACK_FX_DEFAULTS, fx = track.fx || {};
-    return Object.keys(d).some((k) => k !== "duck" && k !== "duckRelease" && fx[k] !== d[k]);
+    return Object.keys(d).some((k) => k !== "duck" && k !== "duckRelease" && fx[k] !== undefined && fx[k] !== d[k]);
   },
 
   setMix(p, id, value) {
     if (id in this.MIX_DEFAULTS) p.mix = { ...p.mix, [id]: value };
+  },
+
+  /** Swing in % of an 8th note: 50 = straight … 75 = hard shuffle. */
+  clampSwing(v) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(75, Math.max(50, Math.round(n))) : 50;
   },
 
   delayBeats(id) {
@@ -462,6 +477,7 @@ SoundPad.Project = {
     p.version = this.VERSION;
     p.name = p.name || "";
     p.bpm = p.bpm || 120;
+    p.swing = this.clampSwing(p.swing);
     p.tracks = Array.isArray(p.tracks) ? p.tracks : [];
     p.parts = Array.isArray(p.parts) ? p.parts : [];
 
@@ -479,7 +495,7 @@ SoundPad.Project = {
 
     p.tracks.forEach((t) => {
       if (t.type === "bass") { t.type = "synth"; t.preset = "growl-bass"; }   // pre-Phase-3 bass track
-      if (!this.DEFAULT_PRESETS[t.type]) t.type = "synth";
+      if (!(t.type in this.DEFAULT_PRESETS)) t.type = "synth";
       t.preset = t.preset || this.DEFAULT_PRESETS[t.type];
       t.params = t.params && typeof t.params === "object" && !Array.isArray(t.params) ? t.params : {};
       t.volume = t.volume ?? 1;
