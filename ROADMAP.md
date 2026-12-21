@@ -13,9 +13,25 @@ What decides "production quality", in order of impact:
 
 Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-21
 
-**Everything planned is built.** Known limits: one time signature per song; the Patterns piano roll
+**Stages 1–5 are built.** Known limits: one time signature per song; the Patterns piano roll
 edits on a 1/16 grid (Lines has triplets / 1/32); recorded takes are placed linearly (a take recorded
 across a loop wrap just runs on past the loop end).
+
+## Next up — Stage 6 (agreed 2026-12-21, to start next session)
+Goal: fully synthesized songs that sound like Spotify releases, plus a clear song timeline and
+storage in a folder you choose. Found by measuring a dense synth-only song (drums + supersaw
+chords + 808 bass).
+
+| | Item | Why / notes |
+|---|---|---|
+| ⬜ | **Fix gain staging** | Measured: the synth test song hits −8.5 LUFS at 0 dB faders, and Loudness +6 / +12 dB changes nothing (−8.4): the limiter is already crushing it. Rebalance synth preset levels / headroom, and show a clear warning when limiting is constantly high |
+| ⬜ | **True-peak limiter** | Measured −0.66 dBTP (sample peak −1.01 dBFS). Spotify asks for ≤ −1 dBTP, or encoding to Ogg / AAC can clip. Oversampled peak detection in the limiter worklet; export reports true peak |
+| ⬜ | **Full synth editor** | Synths have NO sound controls today (22 fixed presets; one filter sweep, vibrato only). Add oscillators (2–3, waveforms, detune, unison), filter with its own envelope, LFOs, glide, amp ADSR, save your own presets, more built-in presets |
+| ⬜ | **Drum kit controls** | Per drum: tune, decay, level (+ layering a sample with the synth voice). Kits have no controls today |
+| ⬜ | **Pro effects** | Parametric EQ (bands with Q, high cut), compressor with attack / release / ratio, algorithmic reverb, stereo widener, de-esser |
+| ⬜ | **MIDI file import / export** | Use chord / melody packs; take parts to other apps |
+| ⬜ | **Song timeline: always see the song's length** | The song being made needs a visible timeline that shows the current length (time m:ss and bars), where the playhead is, and the sections — in Lines and Song views |
+| ⬜ | **Storage in a folder you choose** | Save songs, created parts and samples locally, in a folder you pick (not in the browser). Today: songs are files in ./storage and samples in ./samples when started with start.bat (in the browser's storage only without the server). Needed: a settings field for the storage folder (server.js reads / writes there), a library of saved parts (reuse a riff in any song), autosave of the work in progress |
 
 ### Gain staging (done 2026-12-21, applies to every song)
 - The summed mix is trimmed **−6 dB** before the master chain. Before, a plain drums + guitar
