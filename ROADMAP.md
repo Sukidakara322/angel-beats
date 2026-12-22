@@ -31,6 +31,7 @@ Save or the editor.
 | ✅ | **Right-click menus** | Track tabs and part chips, Lines line names, selections (copy / cut / duplicate / transpose / technique / to library / delete) and empty space (paste here, add marker…), markers on the ruler. Right-click a single note still deletes it |
 | ✅ | **Tabs + pictures in the panels** | Synth: Sound · Filter · Envelopes · Modulation, with a draggable filter curve and envelopes. Drums: Kit & snare · Cymbals · Toms & more. Effects: EQ (a draggable curve for every band; mouse wheel = width) · Dynamics (live gain-reduction meter) · Sends & routing |
 | ✅ | **Sound browser** | Search, categories, ★ favourites, recently used; click = hear it, + = new track / line, ⇄ = give the selected track that sound; imports (samples, kit folders, IRs) |
+| ✅ | **Many more sounds** | Synth 30 → 78 presets (new categories Pluck, Orchestral; more Bass, Lead, Pad, Keys, FX), drum kits 4 → 11 (Rock, Metal, Grunge, Jazz, 808, House, Industrial), guitar 6 → 16, bass guitar 5 → 11 — every new sound level-measured to its category (within 0.3 dB). Full user guide: [README.md](README.md) |
 | ✅ | **Friendlier feedback** | In-page dialogs instead of browser pop-ups; deleting a track / line / part or clearing notes happens at once with **Undo** in a message; File ▾ → New song from a **template** (Metal, Grunge, Synth-pop, Trap, or empty) |
 
 ## Stage 6 — Synth-only songs at release quality, song length, your own storage folder (2026-12-22)

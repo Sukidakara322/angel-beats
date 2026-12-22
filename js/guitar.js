@@ -62,6 +62,27 @@ SoundPad.GUITAR_PRESETS = [
     params: { dist: true, drive: 0.75, bass: 0, mid: 4, treble: 1, pickup: "neck", bright: 0.65, sustain: 0.95, strum: 0 } },
   { id: "metal", name: "Metal Rhythm", category: "Guitar",
     params: { dist: true, drive: 0.95, bass: 4, mid: -5, treble: 3, pickup: "bridge", bright: 0.75, sustain: 0.7, mute: true, strum: 6, level: 1.3 } },
+  // More amps / styles (level measured against the ones above).
+  { id: "grunge-gtr", name: "Grunge Rhythm", category: "Guitar",
+    params: { level: 1.01, dist: true, drive: 0.6, bass: 3, mid: 3, treble: -1, pickup: "neck", bright: 0.55, sustain: 0.8, strum: 10 } },
+  { id: "modern-metal", name: "Modern Metal", category: "Guitar",
+    params: { dist: true, drive: 1, bass: 2, mid: -7, treble: 5, pickup: "bridge", bright: 0.85, sustain: 0.6, mute: true, strum: 4, level: 1.31 } },
+  { id: "thrash", name: "Thrash Rhythm", category: "Guitar",
+    params: { dist: true, drive: 0.9, bass: 1, mid: -3, treble: 4, pickup: "bridge", bright: 0.8, sustain: 0.6, mute: true, strum: 5, level: 1.26 } },
+  { id: "doom", name: "Doom / Stoner", category: "Guitar",
+    params: { level: 1.17, dist: true, drive: 0.95, bass: 6, mid: 1, treble: -4, pickup: "neck", bright: 0.45, sustain: 1, strum: 14 } },
+  { id: "punk", name: "Punk Rhythm", category: "Guitar",
+    params: { level: 0.94, dist: true, drive: 0.7, bass: 2, mid: 2, treble: 3, pickup: "bridge", bright: 0.7, sustain: 0.6, strum: 6 } },
+  { id: "blues", name: "Blues Drive", category: "Guitar",
+    params: { level: 1.02, dist: true, drive: 0.35, bass: 1, mid: 4, treble: 0, pickup: "neck", bright: 0.55, sustain: 0.85, strum: 12 } },
+  { id: "solo-lead", name: "Solo Lead", category: "Guitar",
+    params: { level: 0.93, dist: true, drive: 0.9, bass: -1, mid: 5, treble: 2, pickup: "neck", bright: 0.7, sustain: 1, strum: 0 } },
+  { id: "country", name: "Country Twang", category: "Guitar",
+    params: { level: 0.78, dist: false, drive: 0.2, bass: -2, mid: 1, treble: 6, pickup: "bridge", bright: 0.9, sustain: 0.45, strum: 8 } },
+  { id: "indie-clean", name: "Indie Clean", category: "Guitar",
+    params: { level: 0.87, dist: false, drive: 0.3, bass: 0, mid: 2, treble: 3, pickup: "middle", bright: 0.6, sustain: 0.7, strum: 14 } },
+  { id: "bright-strum", name: "Bright Strum", category: "Guitar",
+    params: { level: 1.11, dist: false, drive: 0.1, bass: 2, mid: -2, treble: 5, pickup: "neck", bright: 0.85, sustain: 0.55, strum: 18, strumDir: "alt" } },
 ];
 
 /** Put the cabinet impulse responses found in samples/ir/cab into every amp's "Cabinet" control. */

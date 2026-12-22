@@ -61,6 +61,76 @@ SoundPad.DRUM_KITS = [
       crash: { bp: 5000, hp: 3000, level: 0.45, noiseHp: 3500, decay: 1.2 },
     },
   },
+  // More kits (gain measured like the ones above).
+  {
+    id: "rock", name: "Rock Kit", category: "Drums", gain: 1.01,
+    voices: {
+      kick:  { start: 140, end: 50, sweep: 0.07, decay: 0.45, drive: 5, click: 0.5, clickFreq: 2200 },
+      snare: { tones: [200, 380], toneDecay: 0.16, hp: 1500, bp: 3500, noise: 1.2, noiseDecay: 0.28 },
+      hat:   { bp: 9000, hp: 6500, level: 0.55, closed: 0.07, open: 0.5 },
+      tom:   { ltom: 90, mtom: 130, htom: 180, bend: 1.5, decay: 0.55 },
+      ride:  { decay: 1.3 },
+      crash: { decay: 2, bp: 7000 },
+    },
+  },
+  {
+    id: "metal", name: "Metal Kit", category: "Drums", gain: 1.08,
+    voices: {
+      kick:  { start: 180, end: 55, sweep: 0.04, decay: 0.3, drive: 10, click: 1, clickFreq: 3500, clickDecay: 0.012 },
+      snare: { tones: [220, 410], toneDecay: 0.12, hp: 2200, bp: 4500, noise: 1.3, noiseDecay: 0.2 },
+      hat:   { closed: 0.05, open: 0.45 },
+      tom:   { ltom: 85, mtom: 125, htom: 175, bend: 1.6, decay: 0.45 },
+      crash: { decay: 1.8, level: 0.38 },
+    },
+  },
+  {
+    id: "grunge", name: "Grunge Kit", category: "Drums", gain: 0.92,
+    voices: {
+      kick:  { start: 130, end: 48, sweep: 0.08, decay: 0.6, drive: 4, click: 0.35 },
+      snare: { tones: [170, 310], toneDecay: 0.2, hp: 1300, bp: 3000, noise: 1.1, noiseDecay: 0.35 },
+      hat:   { bp: 8500, hp: 6000, level: 0.55, closed: 0.08, open: 0.55 },
+      tom:   { ltom: 85, mtom: 125, htom: 170, decay: 0.7 },
+      crash: { decay: 2.4, level: 0.36 },
+    },
+  },
+  {
+    id: "jazz", name: "Jazz Kit", category: "Drums", gain: 1.36,
+    voices: {
+      kick:  { start: 110, end: 55, sweep: 0.06, decay: 0.35, drive: 1, click: 0.15 },
+      snare: { toneLevels: [0.4, 0.25], hp: 1200, bp: 3000, noise: 0.7, noiseDecay: 0.3 },
+      hat:   { level: 0.4, closed: 0.06, open: 0.6 },
+      tom:   { ltom: 110, mtom: 160, htom: 230, bend: 1.3, decay: 0.5 },
+      ride:  { decay: 1.8, level: 0.35, bellLevel: 0.25 },
+      crash: { decay: 2.2, level: 0.28 },
+    },
+  },
+  {
+    id: "808", name: "808 Kit", category: "Drums", gain: 0.74,
+    voices: {
+      kick:  { start: 90, end: 42, sweep: 0.08, decay: 1.4, level: 1.3, drive: 2, click: 0.15 },
+      snare: { tones: [240, 480], toneLevels: [0.6, 0.2], toneDecay: 0.1, hp: 2200, bp: 5000, noise: 0.9, noiseDecay: 0.18 },
+      clap:  { freq: 1100, tail: 0.3 },
+      tom:   { ltom: 80, mtom: 120, htom: 170, bend: 1.2, decay: 0.6 },
+    },
+  },
+  {
+    id: "house", name: "House Kit", category: "Drums", gain: 1.05,
+    voices: {
+      kick:  { start: 150, end: 48, sweep: 0.06, decay: 0.45, drive: 6, click: 0.5 },
+      clap:  { freq: 1400, level: 1.1, tail: 0.25 },
+      hat:   { bp: 11000, hp: 8000, closed: 0.04, open: 0.3 },
+    },
+  },
+  {
+    id: "industrial", name: "Industrial Kit", category: "Drums", gain: 0.94,
+    tone: { crush: 6, lowpass: 9000 },
+    voices: {
+      kick:  { start: 160, end: 45, sweep: 0.05, decay: 0.55, drive: 14, click: 0.8 },
+      snare: { tones: [190, 360], hp: 1200, bp: 2800, noise: 1.4, noiseDecay: 0.25 },
+      hat:   { bp: 7000, hp: 5000, level: 0.7, closed: 0.06, open: 0.4 },
+      crash: { bp: 6000, hp: 3500, level: 0.4, noiseHp: 3500 },
+    },
+  },
 ];
 
 SoundPad.drumKit = (id) => SoundPad.DRUM_KITS.find((k) => k.id === id) || SoundPad.DRUM_KITS[0];

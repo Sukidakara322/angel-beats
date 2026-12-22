@@ -63,6 +63,25 @@ SoundPad.BASS_GUITAR_PRESETS = [
   { id: "finger-bass", name: "Finger Bass", category: "Bass",
     params: { dist: false, drive: 0.2, comp: 0.4, bass: 3, mid: 0, treble: -2, level: 0.85,
       pickup: "neck", style: "finger", bright: 0.45, sustain: 0.65 } },
+  // More basses (level measured against the ones above).
+  { id: "punk-bass", name: "Punk Bass", category: "Bass",
+    params: { level: 0.94, dist: true, dirt: "grind", drive: 0.5, blend: 0.5, comp: 0.6, bass: 2, mid: 3, treble: 3,
+      pickup: "bridge", style: "pick", bright: 0.75, sustain: 0.55 } },
+  { id: "doom-bass", name: "Doom Bass", category: "Bass",
+    params: { level: 0.87, dist: true, dirt: "fuzz", drive: 1, blend: 0.75, comp: 0.5, bass: 5, mid: 0, treble: -5,
+      pickup: "neck", style: "pick", bright: 0.4, sustain: 1 } },
+  { id: "modern-metal-bass", name: "Modern Metal Bass", category: "Bass",
+    params: { level: 0.83, dist: true, dirt: "grind", drive: 0.85, blend: 0.5, comp: 0.7, bass: 4, mid: -4, treble: 6,
+      pickup: "bridge", style: "pick", bright: 0.9, sustain: 0.5 } },
+  { id: "jazz-bass", name: "Jazz Bass", category: "Bass",
+    params: { level: 0.97, dist: false, drive: 0.15, comp: 0.35, bass: 2, mid: 2, treble: -4,
+      pickup: "neck", style: "finger", bright: 0.35, sustain: 0.7 } },
+  { id: "funk-bass", name: "Funk Bass", category: "Bass",
+    params: { level: 0.89, dist: false, drive: 0.25, comp: 0.7, bass: 3, mid: -2, treble: 5,
+      pickup: "bridge", style: "finger", bright: 0.85, sustain: 0.45 } },
+  { id: "vintage-bass", name: "Vintage Bass", category: "Bass",
+    params: { level: 0.72, dist: false, drive: 0.3, comp: 0.5, bass: 4, mid: 1, treble: -6,
+      pickup: "neck", style: "finger", bright: 0.3, sustain: 0.4 } },
 ];
 
 SoundPad.bassGuitarPreset = (id) =>

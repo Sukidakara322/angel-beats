@@ -76,7 +76,7 @@ SoundPad.Instruments = {
       });
     });
     groups.forEach((items) => items.sort((a, b) => a.rank - b.rank));   // stable: keeps preset order
-    const order = ["Drums", "Guitar", "Bass", "Lead", "Pad", "Keys", "FX"];
+    const order = ["Drums", "Guitar", "Bass", "Lead", "Pad", "Keys", "Pluck", "Orchestral", "FX", "My sounds"];
     return [...groups.entries()]
       .sort((a, b) => (order.indexOf(a[0]) + 99) % 99 - (order.indexOf(b[0]) + 99) % 99)
       .map(([category, items]) => ({ category, items }));
