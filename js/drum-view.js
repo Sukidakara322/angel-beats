@@ -67,8 +67,8 @@ SoundPad.DrumView = class DrumView {
 
     const rect = (canvas, row) => (s) => {
       const cell = this.cellEls[row()][s];
-      const cr = cell.getBoundingClientRect();
-      return { x: cr.left - canvas.getBoundingClientRect().left, w: cr.width };
+      const cr = cell.getBoundingClientRect(), z = SoundPad.UI.zoom;
+      return { x: (cr.left - canvas.getBoundingClientRect().left) / z, w: cr.width / z };
     };
     this.vel = new SoundPad.VelocityLane(this.velCanvas, {
       steps: () => this.STEPS,

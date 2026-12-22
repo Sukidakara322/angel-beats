@@ -40,9 +40,9 @@ SoundPad.PartsLibrary = {
     box.className = "lib-menu";
     box.innerHTML = `<div class="lib-menu-head">Parts library <span>${drums ? "drum parts" : "note parts"}</span></div><div class="lib-menu-list">loading…</div>`;
     document.body.appendChild(box);
-    const r = anchor.getBoundingClientRect();
-    box.style.left = Math.max(8, Math.min(window.innerWidth - 340, r.left + window.scrollX)) + "px";
-    box.style.top = r.bottom + window.scrollY + 4 + "px";
+    const r = SoundPad.UI.box(anchor);
+    box.style.left = Math.max(8, Math.min(window.innerWidth / SoundPad.UI.zoom - 340, r.left)) + "px";
+    box.style.top = r.bottom + 4 + "px";
     this._open = box;
     const away = (e) => { if (!box.contains(e.target) && e.target !== anchor) this.close(); };
     setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
@@ -66,7 +66,7 @@ SoundPad.PartsLibrary = {
       row.querySelector("span").textContent = meta;
       row.querySelector(".lib-menu-pick").addEventListener("click", () => { this.close(); onPick(p); });
       row.querySelector(".lib-menu-del").addEventListener("click", async () => {
-        if (!confirm(`Delete "${p.name}" from the parts library? (Songs that use it keep their notes.)`)) return;
+        if (!(await SoundPad.UI.confirm(`Delete "${p.name}" from the library?`, "Songs that use it keep their notes.", { ok: "Delete", danger: true }))) return;
         await SoundPad.Store.removePart(p.id);
         row.remove();
       });

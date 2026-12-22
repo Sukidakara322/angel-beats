@@ -56,7 +56,7 @@ SoundPad.LengthRuler = class LengthRuler {
 
   resize(width) {
     if (!width) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = SoundPad.UI.dpr();
     this.W = width;
     this.dpr = dpr;
     this.canvas.style.width = width + "px";
@@ -67,7 +67,7 @@ SoundPad.LengthRuler = class LengthRuler {
   }
 
   _x(e) {
-    return e.clientX - this.canvas.getBoundingClientRect().left;
+    return SoundPad.UI.pt(e, this.canvas).x;
   }
 
   /** x of the line before `step` (between columns; step === steps → right edge). */

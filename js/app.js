@@ -1,27 +1,31 @@
 /* ------------------------------------------------------------------
  * Sound Pad — App orchestrator
- * Owns the current Project and wires it to audio + UI:
- *   • for every track: a Channel (mixer strip: EQ, comp, chorus, sidechain,
- *     fader, pan, sends), an Instrument (from the registry) and an editor
- *     view, plus a tab in the top bar
- *   • "+ Add track", and the track bar (sound / rename / delete track)
- *   • the Song tab (timeline) and the Mixer tab. What plays follows the open
- *     tab: a track tab loops only its open part, Song / Mixer play the song
- *   • WAV export of the song
- *   • the shared transport (play / record / tempo / volume / position)
- *   • parts bar, save / load, keyboard routing, playhead drawing
- * The Player decides what to play on each step; views only edit data.
+ * Owns the current Project and wires it to audio + UI. The window is laid
+ * out like a DAW and always fills the screen:
+ *
+ *   top bar     transport (▶ ● · Song | Part · position), undo / redo, BPM /
+ *               time / swing, MIDI, monitor volume, song name + Save, File ▾,
+ *               UI size, help
+ *   song bar    the whole song at a glance (SongOverview) + notices
+ *   browser     (left, resizable, Ctrl+B) Sounds · Parts library · Songs (js/browser.js)
+ *   workspace   view tabs (tracks / ✎ Lines / ♫ Song / 🎚 Mixer), the part
+ *               bar (Patterns, a track open), the editor, and the dock
+ *   dock        (bottom, resizable, Ctrl+P) Sound + Effects of the FOCUSED
+ *               track — or of the bus / Reverb / Delay / Master picked in the Mixer
+ *   status bar  the latest message
  *
  * Two kinds of projects, picked with the Patterns | Lines switch:
- *   Patterns — tracks with parts, arranged on the Song timeline (above)
+ *   Patterns — tracks with parts, arranged on the Song timeline
  *   Lines    — every instrument is one line of notes on one timeline
- *              (SoundPad.Lines + LinesView): tabs Lines + Mixer, saved as
- *              its own kind of record
  * Each mode keeps its open project in memory, so switching loses nothing.
+ * What ▶ plays: the Song | Part switch (a track tab can loop its part or play
+ * the song); Song / Mixer / Lines always play the song.
  * ------------------------------------------------------------------ */
 (function () {
   const P = SoundPad.Project;
   const L = SoundPad.Lines;
+  const UI = SoundPad.UI;
+  UI.initScale();
   const engine = new SoundPad.Engine();
   const player = new SoundPad.Player(engine);
   engine.onStep = (step, time) => player.onStep(step, time);
@@ -37,13 +41,17 @@
   let mixerView = null;
   let linesView = null;
   let active = null;          // track id, SONG, MIXER or LINES
+  let focusId = null;         // what the dock shows: a track / bus id, "master", "reverb" or "delay"
   let recordArmed = false;
   let currentSeqId = null;
   let mode = "patterns";      // "patterns" | "lines" — the kind of the open project
+  let savedJson = null;       // the project as last saved / loaded (unsaved changes = differs)
   // The project each mode had open when you switched away: { project, seqId, active, name }.
   const parked = { patterns: null, lines: null };
 
   const isLines = () => mode === "lines";
+  const store = (k, v) => { try { localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v)); } catch { /* blocked */ } };
+  const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
 
   // --- Undo / redo ---------------------------------------------------
   // Snapshots leave out pure view state, so opening another part or resizing a line adds no step.
@@ -74,17 +82,17 @@
   ["pointerup", "keyup", "change", "click", "contextmenu", "dblclick"].forEach((ev) => document.addEventListener(ev, afterGesture, true));
 
   function undo() {
-    if (history.undo()) statusHint.textContent = "Undone (Ctrl+Y redoes)";
+    if (history.undo()) say("Undone (Ctrl+Y redoes)");
   }
   function redo() {
-    if (history.redo()) statusHint.textContent = "Redone";
+    if (history.redo()) say("Redone");
   }
 
   // DOM refs
   const $ = (id) => document.getElementById(id);
+  const appEl = $("app");
   const playBtn = $("playBtn");
   const recBtn = $("recBtn");
-  const clearBtn = $("clearBtn");
   const bpmInput = $("bpm");
   const swingInput = $("swing");
   const meterInput = $("meter");
@@ -93,6 +101,7 @@
   const posEl = $("position");
   const seqNameInput = $("seqName");
   const saveBtn = $("saveBtn");
+  const fileBtn = $("fileBtn");
   const libListEl = $("libList");
   const storeNoteEl = $("storeNote");
   const tabsEl = $("trackTabs");
@@ -101,22 +110,15 @@
   const viewsEl = $("views");
   const songRoot = $("songView");
   const mixerRoot = $("mixerView");
-  const exportBtn = $("exportBtn");
-  const exportFmt = $("exportFmt");
-  const stageEl = $("stage");
+  const editorEl = $("editor");
   const partBarEl = $("partBar");
-  const pbTrackEl = $("pbTrack");
   const pbChipsEl = $("pbChips");
   const pbNew = $("pbNew");
   const pbDup = $("pbDup");
-  const pbRename = $("pbRename");
-  const pbDelete = $("pbDelete");
+  const pbMore = $("pbMore");
   const tbNameEl = $("tbName");
   const tbPreset = $("tbPreset");
-  const tbRename = $("tbRename");
-  const tbDelete = $("tbDelete");
   const addTrackBtn = $("addTrackBtn");
-  const addMenu = $("addMenu");
   const audioWarn = $("audioWarn");
   const audioWarnText = $("audioWarnText");
   const audioRestart = $("audioRestart");
@@ -128,18 +130,88 @@
   const folderBtn = $("folderBtn");
   const restoreBar = $("restoreBar");
   const restoreText = $("restoreText");
-  const pbToLib = $("pbToLib");
-  const pbFromLib = $("pbFromLib");
-  const pbMidiIn = $("pbMidiIn");
-  const pbMidiOut = $("pbMidiOut");
-  // The whole song at a glance under the transport: length, sections, playhead, loudness.
+  const scopeEl = $("scopeSwitch");
+  const sidebarEl = $("sidebar");
+  const dockEl = $("dock");
+  const dockSound = $("dockSound");
+  const dockFx = $("dockFx");
+  const dockTitle = $("dockTitle");
+  // The whole song at a glance under the top bar: length, sections, playhead, loudness.
   const overview = new SoundPad.SongOverview($("songBar"), { engine, onLoop: (sec) => loopSection(sec) });
 
-  const IDLE_HINT = "▶ / Space plays the open tab: a track's part, or the whole song";
-  const LINES_HINT = "▶ / Space plays every line together · the keyboard plays the selected line";
+  /** The status bar's message (the latest thing that happened / what to do next). */
+  function say(text) { statusHint.textContent = text; statusHint.title = text; }
+
+  const IDLE_HINT = "▶ plays the song or the open part (the Song | Part switch) · right-click for options · ? for help";
+  const LINES_HINT = "▶ plays every line together · the keyboard plays the selected line · right-click a selection or a line for options";
 
   const rtOf = (trackId) => rts.find((rt) => rt.track.id === trackId);
   const activeRt = () => rtOf(active);
+
+  // --- Layout: browser, dock, UI size ------------------------------------
+
+  // Default panel height: about a third of the window (bigger screens get a bigger panel).
+  const defDock = Math.round(Math.min(380, Math.max(170, (window.innerHeight / UI.zoom) * 0.3)));
+  const layout = { sbw: 260, sbOpen: true, dockh: defDock, dockOpen: true, dockTab: "sound", pane: "sounds", ...load("soundpad.layout", {}) };
+  const saveLayout = () => store("soundpad.layout", layout);
+  function applyLayout() {
+    appEl.style.setProperty("--sbw", layout.sbw + "px");
+    appEl.style.setProperty("--dockh", layout.dockh + "px");
+    sidebarEl.classList.toggle("collapsed", !layout.sbOpen);
+    $("sidebarReveal").classList.toggle("hidden", layout.sbOpen);
+    dockEl.classList.toggle("folded", !layout.dockOpen);
+    $("dockFold").textContent = layout.dockOpen ? "▾" : "▴";
+    document.querySelectorAll(".dock-tabs [data-dock]").forEach((b) => b.classList.toggle("active", b.dataset.dock === layout.dockTab));
+    document.querySelectorAll(".dock-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.dock !== layout.dockTab));
+    document.querySelectorAll(".sb-tabs [data-pane]").forEach((b) => b.classList.toggle("active", b.dataset.pane === layout.pane));
+    document.querySelectorAll(".sb-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== layout.pane));
+  }
+  function toggleSidebar(open = !layout.sbOpen) {
+    layout.sbOpen = open;
+    saveLayout();
+    applyLayout();
+    window.dispatchEvent(new Event("resize"));
+  }
+  function toggleDock(open = !layout.dockOpen) {
+    layout.dockOpen = open;
+    saveLayout();
+    applyLayout();
+    window.dispatchEvent(new Event("resize"));
+  }
+  function showPane(pane) {
+    layout.pane = pane;
+    if (!layout.sbOpen) layout.sbOpen = true;
+    saveLayout();
+    applyLayout();
+    if (pane === "parts") browser.renderParts();
+    if (pane === "songs") renderLibrary();
+  }
+  function showDockTab(tab) {
+    layout.dockTab = tab;
+    if (!layout.dockOpen) layout.dockOpen = true;
+    saveLayout();
+    applyLayout();
+    renderDock();
+  }
+  UI.splitter($("sidebarSplit"), {
+    axis: "x", min: 190, max: () => 520,
+    get: () => layout.sbw,
+    set: (px) => { layout.sbw = Math.round(px); appEl.style.setProperty("--sbw", px + "px"); saveLayout(); },
+  });
+  UI.splitter($("dockSplit"), {
+    axis: "y", invert: true, min: 120, max: () => Math.max(160, appEl.clientHeight - 260),
+    get: () => (layout.dockOpen ? layout.dockh : 0),
+    set: (px) => { layout.dockh = Math.round(px); if (!layout.dockOpen) { layout.dockOpen = true; applyLayout(); } appEl.style.setProperty("--dockh", px + "px"); saveLayout(); },
+    onDblClick: () => toggleDock(),
+  });
+  $("sidebarToggle").addEventListener("click", () => toggleSidebar(false));
+  $("sidebarReveal").addEventListener("click", () => toggleSidebar(true));
+  $("dockFold").addEventListener("click", () => toggleDock());
+  document.querySelectorAll(".dock-tabs [data-dock]").forEach((b) => b.addEventListener("click", () => showDockTab(b.dataset.dock)));
+  document.querySelectorAll(".sb-tabs [data-pane]").forEach((b) => b.addEventListener("click", () => showPane(b.dataset.pane)));
+  document.querySelectorAll(".ui-size [data-ui]").forEach((b) => b.addEventListener("click", () => UI.step(b.dataset.ui === "+" ? 1 : -1)));
+  $("helpBtn").addEventListener("click", () => UI.help());
+  applyLayout();
 
   // --- Mounting a project -------------------------------------------
 
@@ -195,39 +267,6 @@
       const root = document.createElement("div");
       root.className = "inst-view hidden";
       viewsEl.appendChild(root);
-
-      // Instruments with adjustable sound get a "Sound controls" panel above the editor.
-      let panel = null;
-      if (def.params || def.paramsFor) {
-        const host = document.createElement("section");
-        root.appendChild(host);
-        panel = new SoundPad.ParamPanel(host, {
-          ...SoundPad.ParamPanel.optionsFor(def, track.type),
-          schema: () => SoundPad.Instruments.paramsOf(track),
-          values: () => def.effectiveParams(track),
-          edited: () => Object.keys(track.params).length > 0,
-          onChange: (id, value, commit) => {
-            P.setTrackParam(project, track.id, id, value);
-            instrument.setParams(track.params);
-            if (commit) { panel.render(); previewSound(rtOf(track.id)); }
-          },
-          onReset: () => {
-            P.resetTrackParams(project, track.id);
-            instrument.setParams(track.params);
-            panel.render();
-            previewSound(rtOf(track.id));
-          },
-          actions: def.panelActions ? def.panelActions(track, (id) => presetSaved(track.id, id)) : [],
-          onDefault: (id) => {
-            const { [id]: _, ...rest } = track.params;
-            track.params = rest;
-            instrument.setParams(track.params);
-            panel.render();
-          },
-        });
-        panel.render();
-      }
-
       const editorRoot = document.createElement("div");
       editorRoot.className = "inst-editor";
       root.appendChild(editorRoot);
@@ -239,12 +278,13 @@
       const tab = document.createElement("button");
       tab.className = "inst";
       tab.textContent = track.name;
-      tab.title = `${SoundPad.Instruments.presetOf(track).name} · double-click to rename`;
+      tab.title = `${SoundPad.Instruments.presetOf(track).name} · double-click to rename · right-click for options`;
       tab.addEventListener("click", () => setActive(track.id));
       tab.addEventListener("dblclick", () => renameTrack(track.id));
+      tab.addEventListener("contextmenu", (e) => { e.preventDefault(); setActive(track.id); UI.menu(e, trackMenu(track.id)); });
       tabsEl.appendChild(tab);
 
-      return { track, channel, instrument, view, root, tab, panel };
+      return { track, channel, instrument, view, root, tab };
     });
 
     songView = new SoundPad.SongView({
@@ -252,23 +292,14 @@
       project,
       tracks: rts,
       onOpenPart: openPart,
-      onPickPart: (trackId) => rtOf(trackId).view.refresh(),
+      onPickPart: (trackId) => { rtOf(trackId).view.refresh(); setFocus(trackId); },
       onConvert: convertProject,
       onArranged: () => player.sync(),
+      onFocus: (trackId) => setFocus(trackId),
     });
     songView.build();
 
-    mixerView = new SoundPad.MixerView({
-      root: mixerRoot,
-      project,
-      tracks: rts,
-      groups,
-      engine,
-      onChange: () => {},     // mute / solo: the Song lanes re-read them when shown
-      onRebuild: () => mountProject(project, MIXER),   // a bus was added / deleted
-    });
-    mixerView.build();
-
+    mixerView = makeMixer();
     player.setProject(project, rts, groups);
     clearPlayheads();
     addTrackBtn.disabled = project.tracks.length >= P.MAX_TRACKS;
@@ -278,10 +309,26 @@
     setActive(keep.track.id);
   }
 
+  /** The Mixer (both kinds): its effects panel lives in the dock (Effects tab). */
+  function makeMixer() {
+    const mv = new SoundPad.MixerView({
+      root: mixerRoot, project, tracks: rts, groups, engine,
+      detailHost: dockFx,
+      onChange: () => { if (linesView) linesView.render(); },     // mute / solo: other views re-read them
+      onRebuild: () => mountProject(project, MIXER),             // a bus was added / deleted
+      onSelect: (key) => {
+        setFocus(key, false);
+        // A bus / return / the master has only effects: show them.
+        if (!rtOf(key)) showDockTab("fx"); else renderDock();
+      },
+    });
+    mv.build();
+    return mv;
+  }
+
   /** A Lines project: a Channel + instrument per line, the Lines view and the Mixer. */
   function mountLines(prevActive) {
     rts = project.tracks.map((track) => {
-      const def = SoundPad.Instruments.get(track.type);
       const channel = new SoundPad.Channel(engine, track);
       const instrument = SoundPad.makeInstrument(engine, channel, track);
       return { track, channel, instrument };
@@ -294,27 +341,24 @@
       engine,
       player,
       preview: (rt) => previewSound(rt),
-      onAddLine: () => toggleAddMenu(true),
-      onDeleteLine: (id) => {
-        L.deleteLine(project, id);
-        mountProject(project);
-      },
+      onAddLine: () => openSoundBrowser(),
+      onDeleteLine: (id) => deleteLine(id),
       onConvert: convertProject,
-      onPresetSaved: presetSaved,
       onImportMidi: async () => { const f = await pickFile(".mid,.midi,audio/midi"); if (f) importMidi(f); },
+      onSelect: (id) => setFocus(id),
+      onSavePart: () => saveSelectionToLibrary(),
+      onOpenParts: () => showPane("parts"),
     });
     linesView.build();
 
-    mixerView = new SoundPad.MixerView({ root: mixerRoot, project, tracks: rts, groups, engine, onChange: () => {}, onRebuild: () => mountProject(project, MIXER) });
-    mixerView.build();
-
+    mixerView = makeMixer();
     player.setProject(project, rts, groups);
     clearPlayheads();
     addTrackBtn.disabled = project.tracks.length >= L.MAX_LINES;
     setActive(prevActive === MIXER ? MIXER : LINES);
   }
 
-  /** Top bar for the open project's kind: track tabs + Song (Patterns), or the Lines tab (Lines). */
+  /** View tabs for the open project's kind: track tabs + Song (Patterns), or the Lines tab (Lines). */
   function applyModeChrome() {
     const lines = isLines();
     modeBtns.forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
@@ -322,7 +366,7 @@
     songTab.classList.toggle("hidden", lines);
     linesTab.classList.toggle("hidden", !lines);
     addTrackBtn.textContent = lines ? "+ Add line" : "+ Add track";
-    addTrackBtn.title = lines ? "Add an instrument line" : "Add an instrument track";
+    addTrackBtn.title = lines ? "Add an instrument line — opens the sound browser" : "Add an instrument track — opens the sound browser";
   }
 
   /**
@@ -332,9 +376,8 @@
   function switchMode(next) {
     if (next === mode) return;
     showStopped();
-    toggleAddMenu(false);
     history.check();
-    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
+    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park(), savedJson };
     const back = parked[next];
     parked[next] = null;
     currentSeqId = back ? back.seqId : null;
@@ -342,6 +385,7 @@
     if (back) mountProject(back.project, back.active);
     else mountProject(next === "lines" ? L.create() : P.create(), next === "lines" ? LINES : "");
     history.unpark(back && back.history);
+    savedJson = back ? back.savedJson : autoJson();
     renderLibrary();
   }
 
@@ -350,67 +394,167 @@
    * Patterns → Lines (every clip written out). The result opens in the other
    * mode as a new, unsaved song; the one you converted stays as it was.
    */
-  function convertProject() {
+  async function convertProject() {
     const toPatterns = isLines();
     const other = toPatterns ? "patterns" : "lines";
-    const msg = toPatterns
-      ? "Make a Patterns song from this one? Each section (between markers, or every 4 bars) of each line becomes a part — repeats share one part. It opens in Patterns mode, replacing what's open there (this Lines song stays as it is)."
-      : "Write this song out as a Lines song? Every clip becomes notes on its track's line. It opens in Lines mode, replacing what's open there (this Patterns song stays as it is).";
-    if (!confirm(msg)) return;
+    const ok = await UI.confirm(toPatterns ? "Make a Patterns song from this one?" : "Write this song out as a Lines song?",
+      toPatterns
+        ? "Each section (between markers, or every 4 bars) of each line becomes a part — repeats share one part. It opens in Patterns mode, replacing what's open there. This Lines song stays as it is."
+        : "Every clip becomes notes on its track's line. It opens in Lines mode, replacing what's open there. This Patterns song stays as it is.",
+      { ok: "Convert" });
+    if (!ok) return;
     const next = toPatterns ? SoundPad.Arrange.toPatterns(project) : SoundPad.Arrange.toLines(project);
     showStopped();
     history.check();
-    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
+    parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park(), savedJson };
     parked[other] = null;
     currentSeqId = null;
     seqNameInput.value = (project.name || "Untitled song").slice(0, 40);
     mountProject(next, toPatterns ? SONG : LINES);
     history.reset();
+    savedJson = null;
     renderLibrary();
-    statusHint.textContent = toPatterns
+    say(toPatterns
       ? `Converted: ${project.parts.length} parts on ${project.timeline.clips.length} clips — Save to keep it (saved as a Patterns song)`
-      : "Converted to Lines — Save to keep it (saved as a Lines song)";
+      : "Converted to Lines — Save to keep it (saved as a Lines song)");
   }
 
   // --- Tabs: tracks + song ------------------------------------------
 
-  /** Show a track editor (its part loops), the Song timeline or the Mixer (both play the song). */
+  /** Show a track editor, the Song timeline, the Lines or the Mixer. */
   function setActive(id) {
     active = id;
     const song = id === SONG, mixer = id === MIXER, lines = id === LINES, whole = song || mixer || lines;
     songTab.classList.toggle("active", song);
     mixerTab.classList.toggle("active", mixer);
     linesTab.classList.toggle("active", lines);
-    stageEl.classList.toggle("wide", whole);     // timeline / lines / mixer use the full window width
     songRoot.classList.toggle("hidden", !song);
     linesRoot.classList.toggle("hidden", !lines);
     mixerRoot.classList.toggle("hidden", !mixer);
     partBarEl.classList.toggle("hidden", whole);
     viewsEl.classList.toggle("hidden", whole);
-    clearBtn.disabled = mixer;                   // nothing to clear in the mixer
+    editorEl.classList.toggle("fill", lines || mixer);    // these two size themselves to the editor (no outer scroll)
     rts.forEach((rt) => {
       if (!rt.tab) return;
       const on = rt.track.id === id;
       rt.tab.classList.toggle("active", on);
       rt.root.classList.toggle("hidden", !on);
+      rt.root.classList.toggle("active-view", on);
     });
-    // What plays follows the tab: a track tab loops only its open part, Song / Mixer play the song.
-    // A Lines project always plays all its lines.
-    if (isLines()) player.setMode("lines");
-    else player.setMode(whole ? "song" : "pattern", whole ? null : id);
+    applyScope();
     clearPlayheads();
     if (song) songView.render();         // parts / mute / solo may have changed elsewhere
     else if (lines) linesView.render();
     else if (mixer) mixerView.render();
     else renderPartBar();
     applyRecordArm();      // record arming follows the visible track
+    // The dock follows: a track tab shows that track; Lines shows its selected line.
+    if (!whole) setFocus(id);
+    else if (lines) setFocus(linesView.selectedId);
+    else if (!focusId || (!rtOf(focusId) && !mixer)) setFocus(rts[0] && rts[0].track.id);
+    else renderDock();
   }
+
+  // --- What ▶ plays: Song | Part ---------------------------------------
+
+  let playScope = load("soundpad.playScope", "part");
+  /** Song / Mixer / Lines always play the song; a track tab follows the switch. */
+  function applyScope() {
+    const trackTab = !isLines() && !!rtOf(active);
+    if (isLines()) player.setMode("lines");
+    else if (!trackTab) player.setMode("song");
+    else player.setMode(playScope === "song" ? "song" : "pattern", active);
+    const eff = trackTab ? playScope : "song";
+    scopeEl.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.scope === eff);
+      b.disabled = !trackTab;
+    });
+    scopeEl.classList.toggle("locked", !trackTab);
+    scopeEl.title = trackTab ? "What ▶ plays: the whole song, or only this track's open part (on a loop)" : "This view always plays the whole song";
+    if (!engine.isPlaying) showPosition(null);
+  }
+  scopeEl.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    playScope = b.dataset.scope;
+    store("soundpad.playScope", playScope);
+    applyScope();
+    say(playScope === "song" ? "▶ plays the whole song (the open track lights up where its part plays)" : "▶ loops only the open track's part");
+  }));
 
   /** Jump from a timeline cell to that part in its track editor. */
   function openPart(trackId, partId) {
     P.setCurrentPart(project, trackId, partId);
     setActive(trackId);
     rtOf(trackId).view.refresh();
+  }
+
+  // --- Dock: the focused track's Sound + Effects ---------------------------------
+
+  /** Focus a track / bus / "master" / "reverb" / "delay" → the dock shows it. */
+  function setFocus(id, render = true) {
+    focusId = id || null;
+    if (mixerView && focusId) mixerView.selected = focusId;
+    if (render) renderDock();
+  }
+
+  function focusName() {
+    if (!focusId) return "";
+    const rt = rtOf(focusId);
+    if (rt) return rt.track.name;
+    const bus = P.bus(project, focusId);
+    if (bus) return `Bus: ${bus.name}`;
+    return { master: "Master", reverb: "Reverb (shared)", delay: "Delay (shared)" }[focusId] || "";
+  }
+
+  function renderDock() {
+    const name = focusName();
+    dockTitle.textContent = name ? `— ${name}` : "";
+    if (!layout.dockOpen) return;
+    if (layout.dockTab === "sound") renderSoundPane();
+    else renderFxPane();
+  }
+
+  /** The focused track's sound controls (synth, amp, kit, sampler…). */
+  function renderSoundPane() {
+    const host = dockSound;
+    host.innerHTML = "";
+    const rt = rtOf(focusId);
+    const note = (text) => { host.innerHTML = `<p class="dock-empty"></p>`; host.firstChild.textContent = text; };
+    if (!rt) { note(focusId ? `${focusName()} has no sound of its own — see its Effects tab.` : "Pick a track (or a line) to see its sound here."); return; }
+    const track = rt.track, def = SoundPad.Instruments.get(track.type);
+    if (!def.params && !def.paramsFor) { note(track.type === "audio" ? `"${track.name}" is an audio track: its clips play as recorded — shape it with the Effects tab.` : `"${track.name}" has no sound controls.`); return; }
+    const panel = new SoundPad.ParamPanel(host, {
+      compact: !!(def.panel && def.panel.compact),
+      title: `${SoundPad.Instruments.presetOf(track).name}`,
+      schema: () => SoundPad.Instruments.paramsOf(track),
+      values: () => def.effectiveParams(track),
+      edited: () => Object.keys(track.params).length > 0,
+      onChange: (id, value, commit) => {
+        P.setTrackParam(project, track.id, id, value);
+        rt.instrument.setParams(track.params);
+        if (commit) { panel.render(); previewSound(rt); }
+      },
+      onReset: () => {
+        P.resetTrackParams(project, track.id);
+        rt.instrument.setParams(track.params);
+        panel.render();
+        previewSound(rt);
+      },
+      actions: def.panelActions ? def.panelActions(track, (id) => presetSaved(track.id, id)) : [],
+      onDefault: (id) => {
+        const { [id]: _, ...rest } = track.params;
+        track.params = rest;
+        rt.instrument.setParams(track.params);
+        panel.render();
+      },
+    });
+    panel.render();
+  }
+
+  /** The focused strip's mixer effects (track, bus, Reverb, Delay or Master) — from the Mixer view. */
+  function renderFxPane() {
+    if (!mixerView) return;
+    const key = focusId || (rts[0] && rts[0].track.id) || "master";
+    mixerView.showDetail(key);
   }
 
   // --- Audio problems ------------------------------------------------
@@ -433,6 +577,7 @@
     audioRestart.disabled = true;
     showStopped();
     audioRec.armedId = null;           // the input belongs to the old audio context
+    previewInsts.clear();
     await engine.restart();
     mountProject(project);
     audioWarn.classList.add("hidden");
@@ -450,8 +595,6 @@
   });
   window.addEventListener("unhandledrejection", (e) => engine._report("error", (e.reason && e.reason.message) || String(e.reason)));
 
-  // --- Transport ----------------------------------------------------
-
   // --- Recording audio (an armed audio track) ----------------------------
   const Rec = SoundPad.Recorder;
   let recTake = null;          // { trackId, rangeStart, startTime } while a take is being recorded
@@ -462,49 +605,49 @@
       if (this.armedId === trackId) {
         this.armedId = null;
         Rec.monitor(false);
-        statusHint.textContent = "Disarmed";
+        say("Disarmed");
         return;
       }
       try {
         await engine.init();
         await Rec.open(engine.ctx);
       } catch (err) {
-        statusHint.textContent = `Can't record: ${err.message || err}`;
+        say(`Can't record: ${err.message || err}`);
         return;
       }
       this.armedId = trackId;
       this._monitor();
       const name = rtOf(trackId)?.track.name || "";
-      statusHint.textContent = `Armed "${name}"${Rec.deviceName() ? ` (input: ${Rec.deviceName()})` : ""} — turn on ● REC and press ▶ to record`;
+      say(`Armed "${name}"${Rec.deviceName() ? ` (input: ${Rec.deviceName()})` : ""} — turn on ● and press ▶ to record`);
       if (!recordArmed) toggleRecord();
     },
     toggleMonitor() {
       this.monitoring = !this.monitoring;
       this._monitor();
-      statusHint.textContent = this.monitoring ? "Monitoring the input through the armed track (use headphones)" : "Input monitoring off";
+      say(this.monitoring ? "Monitoring the input through the armed track (use headphones)" : "Input monitoring off");
     },
     _monitor() {
       const rt = this.armedId && rtOf(this.armedId);
       Rec.monitor(this.monitoring && !!rt, rt ? rt.channel.input : null);
     },
-    settings() {
-      const v = prompt(
-        "Recording latency compensation, in ms.\nIf your takes land late, raise it; early, lower it.\n" +
-        "(Tip: record a few clicks along with a kick, then line the waveform up with the grid.)", String(Rec.latencyMs));
+    async settings() {
+      const v = await UI.prompt("Recording latency compensation (ms)", String(Rec.latencyMs), {
+        label: "If your takes land late, raise it; early, lower it. Tip: record a few clicks along with a kick, then line the waveform up with the grid.",
+      });
       if (v === null || !Number.isFinite(parseFloat(v))) return;
       Rec.latencyMs = parseFloat(v);
-      statusHint.textContent = `Recording latency compensation: ${Rec.latencyMs} ms`;
+      say(`Recording latency compensation: ${Rec.latencyMs} ms`);
     },
   };
   SoundPad.audioRec = audioRec;
 
-  /** Start capturing with the transport (an armed audio track + ● REC, playing the whole song). */
+  /** Start capturing with the transport (an armed audio track + ●, playing the whole song). */
   function maybeStartTake() {
     if (!recordArmed || !audioRec.armedId || !Rec.isOpen || !player.whole) return;
     if (!rtOf(audioRec.armedId)) return;
     Rec.start();
     recTake = { trackId: audioRec.armedId, rangeStart: player._range().start, startTime: engine.startTime };
-    statusHint.textContent = "● Recording… press ■ to stop";
+    say("● Recording… press ■ to stop");
   }
 
   /** The transport stopped: place the take on the armed track (saved as a WAV in samples/user). */
@@ -520,8 +663,8 @@
     if (since >= 0) start = SoundPad.Tempo.stepAfter(project, info.rangeStart, since);
     else offset = -since;
     const dur = take.data[0].length / take.sampleRate - offset;
-    if (dur < 0.15) { statusHint.textContent = "Take too short — nothing recorded"; return; }
-    statusHint.textContent = "Saving the take…";
+    if (dur < 0.15) { say("Take too short — nothing recorded"); return; }
+    say("Saving the take…");
     try {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
       const file = Rec.toWavFile(take, `Rec ${rt.track.name} ${stamp}.wav`.replace(/[^\w .()+-]+/g, "_"));
@@ -531,9 +674,10 @@
       rt.track.audio.push({ id: P.uid("aud"), path, start: Math.round(start * 6) / 6, offset, dur, gain: 1 });
       refreshAudioViews();
       history.check();
-      statusHint.textContent = `Recorded ${dur.toFixed(1)} s into "${rt.track.name}" at ${L.fmtPos(Math.floor(start))} — Ctrl+Z removes it`;
+      UI.toast(`Recorded ${dur.toFixed(1)} s into "${rt.track.name}"`, { action: { label: "Undo", onClick: undo } });
+      say(`Recorded ${dur.toFixed(1)} s into "${rt.track.name}" at ${L.fmtPos(Math.floor(start))}`);
     } catch (err) {
-      statusHint.textContent = `Saving the take failed: ${err.message || err}`;
+      say(`Saving the take failed: ${err.message || err}`);
     }
   }
 
@@ -542,6 +686,8 @@
     if (songView) songView.render();
     rts.forEach((rt) => { if (rt.view && rt.track.type === "audio") rt.view.refresh(); });
   }
+
+  // --- Transport ----------------------------------------------------
 
   function showStopped() {
     if (recTake) finishTake();
@@ -575,12 +721,10 @@
     rts.forEach((rt) => { if (rt.view) rt.view.recordArmed = recordArmed && rt.track.id === active; });
     if (linesView) linesView.recordArmed = recordArmed && active === LINES;
     const rt = activeRt();
-    if (!recordArmed) statusHint.textContent = isLines() ? LINES_HINT : IDLE_HINT;
-    else if (rt) statusHint.textContent = `Recording ${rt.track.name} — play the pads/keys while it loops`;
-    else if (active === LINES) statusHint.textContent = "Recording into the selected line — play its keys while the song plays";
-    else statusHint.textContent = isLines()
-      ? "Recording works in the Lines tab — open it to record"
-      : "Recording works in a track tab — open a track to record";
+    if (!recordArmed) say(isLines() ? LINES_HINT : IDLE_HINT);
+    else if (rt) say(`Recording ${rt.track.name} — play the pads / keys while it loops`);
+    else if (active === LINES) say("Recording into the selected line — play its keys while the song plays");
+    else say(isLines() ? "Recording works in the Lines tab — open it to record" : "Recording works in a track tab — open a track to record");
   }
 
   function toggleRecord() {
@@ -589,92 +733,197 @@
     applyRecordArm();
   }
 
-  function clearActive() {
-    if (active === MIXER) return;
-    if (active === LINES) { linesView.clearSelected(); return; }
-    if (active === SONG) {
-      if (!confirm("Remove every clip from the song timeline? (The parts themselves are kept.)")) return;
-      P.clearTimeline(project);
-      songView.render();
-      return;
-    }
-    const rt = activeRt();
-    if (rt) rt.view.clear();
-  }
-
   // --- Tracks: add / sound / rename / delete -------------------------
 
-  /** Build the "+ Add track" menu from every instrument preset, by category. */
-  function buildAddMenu() {
-    addMenu.innerHTML = "";
-    SoundPad.Instruments.catalog().forEach(({ category, items }) => {
-      const col = document.createElement("div");
-      col.className = "am-col";
-      const h = document.createElement("h3");
-      h.textContent = category;
-      col.appendChild(h);
-      items.forEach((it) => {
-        const b = document.createElement("button");
-        b.className = "am-item";
-        b.textContent = it.name;
-        b.addEventListener("click", () => addTrack(it));
-        col.appendChild(b);
-      });
-      addMenu.appendChild(col);
-    });
-    addMenu.appendChild(buildImportColumn());
+  /** "+ Add track": the sound browser, with the search box ready. */
+  function openSoundBrowser() {
+    showPane("sounds");
+    browser.focusSearch();
   }
 
-  /**
-   * "Import" column: bring real recordings in (saved into ./samples on the
-   * server, so they're there next time too). Without the server it explains why not.
-   */
-  function buildImportColumn() {
-    const col = document.createElement("div");
-    col.className = "am-col am-import";
-    col.innerHTML = "<h3>Import</h3>";
-    if (!SoundPad.Samples.available) {
-      const p = document.createElement("p");
-      p.className = "am-note";
-      p.textContent = "Samples need the local server — start Sound Pad with start.bat.";
-      col.appendChild(p);
-      return col;
+  function addTrack({ type, preset, name }) {
+    if (isLines()) {
+      if (project.tracks.length >= L.MAX_LINES) { say("32 lines is the most a song can have"); return; }
+      const line = L.addLine(project, type, type === "drums" ? "Drums" : type === "audio" ? "Audio" : name, preset);
+      SoundPad.LinesView.prefs.selected = line.id;      // the new line opens selected
+      mountProject(project, LINES);
+      previewSound(rtOf(line.id));
+      browser.noteUsed({ type, preset });
+      say(`Added the line "${line.name}"`);
+      return;
     }
-    const item = (text, title, opts, onFiles) => {
-      const b = document.createElement("button");
-      b.className = "am-item";
-      b.textContent = text;
-      b.title = title;
-      b.addEventListener("click", () => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
-        if (opts.multiple) input.multiple = true;
-        if (opts.folder) input.webkitdirectory = true;
-        input.addEventListener("change", async () => {
-          const files = [...input.files];
-          if (!files.length) return;
-          toggleAddMenu(false);
-          statusHint.textContent = `Importing ${files.length} file${files.length === 1 ? "" : "s"}…`;
-          try {
-            await onFiles(files);
-          } catch (err) {
-            statusHint.textContent = `Import failed: ${err.message || err}`;
-          }
-          history.check();
-        });
-        input.click();
-      });
-      col.appendChild(b);
-    };
+    if (project.tracks.length >= P.MAX_TRACKS) { say("32 tracks is the most a song can have"); return; }
+    const trackName = type === "drums" ? "Drums" : type === "audio" ? "Audio" : name;
+    const track = P.addTrack(project, type, trackName, preset);
+    mountProject(project);
+    setActive(track.id);
+    previewSound(rtOf(track.id));
+    browser.noteUsed({ type, preset });
+    say(`Added the track "${track.name}" — write its first part below`);
+  }
 
-    item("Sample → Sampler track…", "Any recording (a note, a hit, a vocal chop, a loop) played from the piano roll", {}, async ([file]) => {
+  /** A short sample of an instrument's sound. */
+  async function previewWith(inst, type, preset, params) {
+    await engine.init();
+    const t = engine.ctx.currentTime + 0.02;
+    if (type === "drums") {
+      inst.trigger("kick", t, 0);
+      inst.trigger("hat", t + 0.18, 0);
+      inst.trigger("snare", t + 0.36, 0);
+    } else if (type === "guitar") {
+      // Distorted: an E5 power chord · clean: an open E major chord.
+      const keys = inst.p.dist ? [40, 47, 52] : [40, 47, 52, 56, 59, 64];
+      inst.triggerChord(keys.map((key) => ({ key, dur: 1.4, vel: SoundPad.DEFAULT_VEL })), t);
+    } else if (type === "bass-guitar") {
+      // A short riff on the low E: E1 · E1 · G1 · E2.
+      [[28, 0, 0.2], [28, 0.22, 0.2], [31, 0.44, 0.2], [40, 0.66, 0.7]].forEach(([key, at, dur]) => inst.trigger(key, t + at, dur));
+    } else if (type === "sampler") {
+      await inst.ready();
+      inst.trigger(SoundPad.samplerParams(params).root, engine.ctx.currentTime + 0.02, 0.8);
+    } else if (type === "synth") {
+      const base = SoundPad.synthPreset(preset).base;
+      const root = base < 40 ? base + 12 : base;
+      inst.trigger(root, t, 0.6);
+      inst.trigger(root + 7, t + 0.32, 0.5);
+    }
+  }
+  const previewSound = (rt) => (rt ? previewWith(rt.instrument, rt.track.type, rt.track.preset, rt.track.params) : null);
+
+  /** Hear a sound from the browser without adding it (one instrument per sound, kept for re-use). */
+  const previewInsts = new Map();
+  async function previewPreset({ type, preset }) {
+    if (type === "audio") return;
+    await engine.init();
+    const key = `${type}|${preset}`;
+    if (!previewInsts.has(key)) {
+      if (previewInsts.size > 24) previewInsts.clear();
+      previewInsts.set(key, SoundPad.Instruments.get(type).create(engine, null, preset, {}));
+    }
+    previewWith(previewInsts.get(key), type, preset, {});
+  }
+
+  /** A track's sound was saved as a user preset ("Save as preset…"): the track now uses it, menus list it. */
+  function presetSaved(trackId, presetId) {
+    const rt = rtOf(trackId);
+    if (!rt) return;
+    P.setTrackPreset(project, trackId, presetId);
+    rt.instrument.setPreset(presetId);
+    if (rt.tab) rt.tab.title = `${SoundPad.Instruments.presetOf(rt.track).name} · double-click to rename`;
+    browser.renderSounds();
+    if (active === trackId) renderPartBar();
+    if (linesView) linesView.render();
+    renderDock();
+    history.check();
+    say(`Saved "${SoundPad.Instruments.presetOf(rt.track).name}" to My sounds — pick it for any synth track, in any song`);
+  }
+
+  /** Give a track another sound of its kind (its notes stay; its sound tweaks reset). */
+  function changePreset(rt, preset) {
+    if (!rt) return;
+    P.setTrackPreset(project, rt.track.id, preset);    // also resets the track's tweaks
+    rt.instrument.setPreset(preset);
+    const def = SoundPad.Instruments.get(rt.track.type);
+    if (rt.view && def.editorOptions && rt.view.setBase) rt.view.setBase(def.editorOptions(rt.track).base);
+    if (rt.tab) rt.tab.title = `${SoundPad.Instruments.presetOf(rt.track).name} · double-click to rename`;
+    if (active === rt.track.id) renderPartBar();
+    if (linesView) linesView.render();
+    if (focusId === rt.track.id) renderDock();
+    previewSound(rt);
+  }
+
+  async function renameTrack(trackId) {
+    const rt = rtOf(trackId);
+    if (!rt) return;
+    const name = await UI.prompt(isLines() ? "Rename the line" : "Rename the track", rt.track.name, { ok: "Rename" });
+    if (name === null) return;
+    P.renameTrack(project, trackId, name);
+    if (rt.tab) rt.tab.textContent = rt.track.name;
+    if (rt.view) rt.view.refresh();
+    if (linesView) linesView.render();
+    renderPartBar();
+    renderDock();
+    history.check();
+  }
+
+  function deleteTrack(trackId = active) {
+    const rt = rtOf(trackId);
+    if (!rt) return;
+    if (project.tracks.length <= 1) { say("A song keeps at least one track"); return; }
+    const name = rt.track.name;
+    P.deleteTrack(project, trackId);
+    active = null;
+    mountProject(project);
+    history.check();
+    UI.toast(`Deleted the track "${name}"`, { action: { label: "Undo", onClick: undo } });
+  }
+
+  function deleteLine(id) {
+    const t = L.line(project, id);
+    if (!t) return;
+    if (project.tracks.length <= 1) { say("A song keeps at least one line"); return; }
+    L.deleteLine(project, id);
+    mountProject(project);
+    history.check();
+    UI.toast(`Deleted the line "${t.name}"`, { action: { label: "Undo", onClick: undo } });
+  }
+
+  /** Right-click a track tab (or More ▾): everything about the track and its open part. */
+  function trackMenu(trackId) {
+    const rt = rtOf(trackId);
+    if (!rt) return [];
+    const audio = rt.track.type === "audio";
+    const part = audio ? null : P.currentPart(project, rt.track);
+    const parts = audio ? [] : P.partsOf(project, trackId);
+    return [
+      { heading: `Part${part ? ` — ${part.name}` : ""}` },
+      { label: "Rename part…", disabled: audio, onClick: () => renamePart(part.id) },
+      { label: "Clear part (remove its notes)", disabled: audio || !part.notes.length, onClick: () => clearPart() },
+      { label: "Delete part", danger: true, disabled: audio || parts.length <= 1, onClick: () => deletePart() },
+      "-",
+      { label: "Save part to the library…", disabled: audio || !part.notes.length, onClick: () => savePartToLibrary(rt) },
+      { label: "Add a part from the library…", disabled: audio, onClick: () => showPane("parts") },
+      { label: "Import MIDI file…", disabled: audio, onClick: async () => { const f = await pickFile(".mid,.midi,audio/midi"); if (f) importMidi(f, rt); } },
+      { label: "Export part as MIDI file", disabled: audio || !part.notes.length, onClick: () => exportPartMidi(rt) },
+      "-",
+      { heading: `Track — ${rt.track.name}` },
+      { label: "Rename track…", onClick: () => renameTrack(trackId) },
+      { label: "Change sound…", hint: "browser", onClick: () => openSoundBrowser() },
+      { label: "Delete track", danger: true, disabled: project.tracks.length <= 1, onClick: () => deleteTrack(trackId) },
+    ];
+  }
+
+  tbPreset.addEventListener("change", () => changePreset(activeRt(), tbPreset.value));
+  addTrackBtn.addEventListener("click", () => openSoundBrowser());
+  pbMore.addEventListener("click", () => UI.menu(pbMore, trackMenu(active)));
+
+  // --- Imports (samples, kits, impulse responses) ----------------------------
+
+  /** Pick audio files (several / a folder) → onFiles(files), with errors in the status bar. */
+  function pickAudio(opts, onFiles) {
+    if (!SoundPad.Samples.available) { say("Samples need the local server — start Sound Pad with start.bat"); return; }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
+    if (opts.multiple) input.multiple = true;
+    if (opts.folder) input.webkitdirectory = true;
+    input.addEventListener("change", async () => {
+      const files = [...input.files];
+      if (!files.length) return;
+      say(`Importing ${files.length} file${files.length === 1 ? "" : "s"}…`);
+      try { await onFiles(files); } catch (err) { say(`Import failed: ${err.message || err}`); }
+      history.check();
+    });
+    input.click();
+  }
+
+  const importers = {
+    sample: () => pickAudio({}, async ([file]) => {
       const [path] = await SoundPad.Samples.upload(file, "user");
       if (!path) throw new Error("not an audio file");
       addTrack({ type: "sampler", preset: path, name: SoundPad.Samples.label(path) });
-      statusHint.textContent = `Imported "${file.name}" — set its Root note in Sound controls if it isn't a C`;
-    });
-    item("Drum kit folder…", "A folder of drum one-shots (kick, snare, hats, toms, cymbals…) → a sampled kit", { folder: true }, async (files) => {
+      say(`Imported "${file.name}" — set its Root note in the Sound panel if it isn't a C`);
+    }),
+    kit: () => pickAudio({ folder: true }, async (files) => {
       const kit = ((files[0].webkitRelativePath || "").split("/")[0] || "Imported kit").slice(0, 60);
       // A pad recognized only from its folder ("Kick/01.wav") gets the pad in its name ("kick 01.wav"):
       // the kit is stored flat.
@@ -691,134 +940,50 @@
       const found = SoundPad.DRUM_KITS.find((k) => k.id === id);
       addTrack({ type: "drums", preset: found ? found.id : "hard", name: "Drums" });
       const pads = found ? Object.keys(found.samples).length : 0;
-      statusHint.textContent = `Imported kit "${kit}": ${audio.length} samples on ${pads} pads (missing pads use the synth kit)`;
-    });
-    item("Cabinet IR…", "Guitar / bass cabinet impulse responses → the amp's Cabinet control", { multiple: true }, async (files) => {
+      say(`Imported kit "${kit}": ${audio.length} samples on ${pads} pads (missing pads use the synth kit)`);
+    }),
+    cab: () => pickAudio({ multiple: true }, async (files) => {
       const paths = await SoundPad.Samples.upload(files, "ir/cab");
-      statusHint.textContent = `Imported ${paths.length} cabinet IR(s) — pick one in a guitar or bass track's Sound controls → Cabinet`;
-      rts.forEach((rt) => rt.panel && rt.panel.render());
-    });
-    item("Reverb IR…", "Room / hall / plate impulse responses → Mixer → Reverb → Room", { multiple: true }, async (files) => {
+      say(`Imported ${paths.length} cabinet IR(s) — pick one in a guitar or bass track's Sound panel → Cabinet`);
+      renderDock();
+    }),
+    reverb: () => pickAudio({ multiple: true }, async (files) => {
       const paths = await SoundPad.Samples.upload(files, "ir/reverb");
-      statusHint.textContent = `Imported ${paths.length} reverb IR(s) — pick one in Mixer → Reverb → Room`;
-    });
-    return col;
-  }
+      say(`Imported ${paths.length} reverb IR(s) — pick one in Mixer → Reverb → Room`);
+    }),
+  };
 
-  /** After a sample scan: sampled kits, sampler presets and IR lists follow the ./samples folder. */
+  // --- The browser (left): sounds, parts library, saved songs ----------------------
+
+  const browser = new SoundPad.Browser({
+    soundsEl: $("soundsPane"),
+    partsEl: $("partsPane"),
+    onPreview: (item) => previewPreset(item),
+    onAdd: (item) => addTrack(item),
+    target: () => { const rt = rtOf(focusId); return rt ? { type: rt.track.type, name: rt.track.name, preset: rt.track.preset } : null; },
+    onUse: (item) => { const rt = rtOf(focusId); if (rt && rt.track.type === item.type) { changePreset(rt, item.preset); history.check(); browser.noteUsed(item); say(`"${rt.track.name}" now plays ${item.name}`); } },
+    importers,
+    partTarget: () => {
+      if (isLines()) { const row = linesView && linesView.selectedRow; return row && !row.audio ? { drums: row.drums, name: row.rt.track.name } : null; }
+      const rt = activeRt();
+      return rt && rt.track.type !== "audio" ? { drums: rt.track.type === "drums", name: rt.track.name } : null;
+    },
+    onInsertPart: (lib) => insertLibraryPart(lib),
+    onPreviewPart: (lib) => previewLibraryPart(lib),
+    onSavePart: () => (isLines() ? saveSelectionToLibrary() : savePartToLibrary(activeRt())),
+  });
+
+  /** After a sample scan: sampled kits, sampler presets and IR lists follow the samples folder. */
   SoundPad.Samples.onScan(() => {
     SoundPad.registerSampleKits();
     SoundPad.refreshSamplerPresets();
     SoundPad.refreshCabOptions();
-    buildAddMenu();
+    browser.renderSounds();
   });
-
-  function toggleAddMenu(open = addMenu.classList.contains("hidden")) {
-    addMenu.classList.toggle("hidden", !open);
-    addTrackBtn.classList.toggle("active", open);
-  }
-
-  function addTrack({ type, preset, name }) {
-    toggleAddMenu(false);
-    if (isLines()) {
-      if (project.tracks.length >= L.MAX_LINES) return;
-      const line = L.addLine(project, type, type === "drums" ? "Drums" : type === "audio" ? "Audio" : name, preset);
-      SoundPad.LinesView.prefs.selected = line.id;      // the new line opens selected
-      mountProject(project, LINES);
-      previewSound(rtOf(line.id));
-      return;
-    }
-    if (project.tracks.length >= P.MAX_TRACKS) return;
-    const trackName = type === "drums" ? "Drums" : type === "audio" ? "Audio" : name;
-    const track = P.addTrack(project, type, trackName, preset);
-    mountProject(project);
-    setActive(track.id);
-    previewSound(rtOf(track.id));
-  }
-
-  /** A short sample of a track's sound (after picking or changing it). */
-  async function previewSound(rt) {
-    await engine.init();
-    const t = engine.ctx.currentTime + 0.02;
-    if (rt.track.type === "drums") {
-      rt.instrument.trigger("kick", t, 0);
-      rt.instrument.trigger("hat", t + 0.18, 0);
-      rt.instrument.trigger("snare", t + 0.36, 0);
-    } else if (rt.track.type === "guitar") {
-      // Distorted: an E5 power chord · clean: an open E major chord.
-      const keys = rt.instrument.p.dist ? [40, 47, 52] : [40, 47, 52, 56, 59, 64];
-      rt.instrument.triggerChord(keys.map((key) => ({ key, dur: 1.4, vel: SoundPad.DEFAULT_VEL })), t);
-    } else if (rt.track.type === "bass-guitar") {
-      // A short riff on the low E: E1 · E1 · G1 · E2.
-      [[28, 0, 0.2], [28, 0.22, 0.2], [31, 0.44, 0.2], [40, 0.66, 0.7]].forEach(([key, at, dur]) =>
-        rt.instrument.trigger(key, t + at, dur));
-    } else if (rt.track.type === "sampler") {
-      await rt.instrument.ready();
-      rt.instrument.trigger(SoundPad.samplerParams(rt.track.params).root, engine.ctx.currentTime + 0.02, 0.8);
-    } else {
-      const base = SoundPad.synthPreset(rt.track.preset).base;
-      const root = base < 40 ? base + 12 : base;
-      rt.instrument.trigger(root, t, 0.6);
-    }
-  }
-
-  /** A track's sound was saved as a user preset ("Save as preset…"): the track now uses it, menus list it. */
-  function presetSaved(trackId, presetId) {
-    const rt = rtOf(trackId);
-    if (!rt) return;
-    P.setTrackPreset(project, trackId, presetId);
-    rt.instrument.setPreset(presetId);
-    if (rt.panel) rt.panel.render();
-    if (rt.tab) rt.tab.title = `${SoundPad.Instruments.presetOf(rt.track).name} · double-click to rename`;
-    buildAddMenu();
-    if (active === trackId) renderPartBar();
-    if (linesView) linesView.render();
-    history.check();
-    statusHint.textContent = `Saved "${SoundPad.Instruments.presetOf(rt.track).name}" to My sounds — pick it for any synth track, in any song`;
-  }
-
-  function changePreset(preset) {
-    const rt = activeRt();
-    P.setTrackPreset(project, rt.track.id, preset);    // also resets the track's tweaks
-    rt.instrument.setPreset(preset);
-    if (rt.panel) rt.panel.render();
-    const def = SoundPad.Instruments.get(rt.track.type);
-    if (def.editorOptions && rt.view.setBase) rt.view.setBase(def.editorOptions(rt.track).base);
-    rt.tab.title = `${SoundPad.Instruments.presetOf(rt.track).name} · double-click to rename`;
-    previewSound(rt);
-  }
-
-  function renameTrack(trackId) {
-    const rt = rtOf(trackId);
-    if (!rt || !rt.view) return;
-    const name = prompt("Rename track", rt.track.name);
-    if (name === null) return;
-    P.renameTrack(project, trackId, name);
-    rt.tab.textContent = rt.track.name;
-    rt.view.refresh();
-    renderPartBar();
-  }
-
-  function deleteTrack() {
-    const rt = activeRt();
-    const parts = P.partsOf(project, rt.track.id).length;
-    const clips = P.clipsOf(project, rt.track.id).length;
-    if (!confirm(`Delete the track "${rt.track.name}" with its ${parts} part(s)${clips ? ` and ${clips} clip(s) in the song` : ""}?`)) return;
-    P.deleteTrack(project, rt.track.id);
-    active = null;
-    mountProject(project);
-  }
-
-  addTrackBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleAddMenu(); });
-  addMenu.addEventListener("click", (e) => e.stopPropagation());
-  document.addEventListener("click", () => toggleAddMenu(false));
-  tbPreset.addEventListener("change", () => changePreset(tbPreset.value));
-  tbRename.addEventListener("click", () => renameTrack(active));
-  tbDelete.addEventListener("click", deleteTrack);
 
   // --- Parts (per track) --------------------------------------------
 
-  /** Track bar (sound, rename, delete) + chips for the active track's parts. */
+  /** Part bar: the active track's name, sound, and chips for its parts. */
   function renderPartBar() {
     const rt = activeRt();
     if (!rt || !rt.view) return;
@@ -828,36 +993,35 @@
     tbNameEl.textContent = track.name;
     const def = SoundPad.Instruments.get(track.type);
     tbPreset.innerHTML = "";
-    const groups = {};
+    const grp = {};
     def.presets.forEach((pr) => {
-      if (!groups[pr.category]) {
-        groups[pr.category] = document.createElement("optgroup");
-        groups[pr.category].label = pr.category;
-        tbPreset.appendChild(groups[pr.category]);
+      if (!grp[pr.category]) {
+        grp[pr.category] = document.createElement("optgroup");
+        grp[pr.category].label = pr.category;
+        tbPreset.appendChild(grp[pr.category]);
       }
       const opt = document.createElement("option");
       opt.value = pr.id;
       opt.textContent = pr.name;
-      groups[pr.category].appendChild(opt);
+      grp[pr.category].appendChild(opt);
     });
     tbPreset.value = track.preset;
-    tbDelete.disabled = project.tracks.length <= 1;
+    tbPreset.classList.toggle("hidden", track.type === "audio");
 
-    pbTrackEl.textContent = "Parts";
-    partBarEl.querySelector(".partrow").classList.toggle("hidden", track.type === "audio");   // audio tracks have clips, not parts
-    pbMidiOut.disabled = pbToLib.disabled = !P.currentPart(project, track)?.notes.length;
+    const audio = track.type === "audio";      // audio tracks have clips, not parts
+    partBarEl.querySelectorAll(".pb-label, .pb-chips, #pbNew, #pbDup").forEach((el) => el.classList.toggle("hidden", audio));
     pbChipsEl.innerHTML = "";
     parts.forEach((part) => {
       const chip = document.createElement("button");
       chip.className = "chip" + (part.id === track.currentPartId ? " active" : "");
       chip.style.setProperty("--c", SoundPad.partColor(project, part.id));
       chip.textContent = part.name;
-      chip.title = "Click to edit · double-click to rename";
+      chip.title = "Click to edit · double-click to rename · right-click for options";
       chip.addEventListener("click", () => selectPart(part.id));
       chip.addEventListener("dblclick", () => renamePart(part.id));
+      chip.addEventListener("contextmenu", (e) => { e.preventDefault(); selectPart(part.id); UI.menu(e, trackMenu(active)); });
       pbChipsEl.appendChild(chip);
     });
-    pbDelete.disabled = parts.length <= 1;
   }
 
   /** Something changed which part the active track has open. */
@@ -873,28 +1037,35 @@
     partChanged();
   }
 
-  function renamePart(partId) {
+  async function renamePart(partId) {
     const part = P.part(project, partId);
-    const name = prompt("Rename part", part.name);
+    const name = await UI.prompt("Rename the part", part.name, { ok: "Rename" });
     if (name === null) return;
     P.renamePart(project, partId, name);
     partChanged();
+    history.check();
+  }
+
+  function deletePart() {
+    const part = P.currentPart(project, activeRt().track);
+    if (!P.deletePart(project, part.id)) { say("A track keeps at least one part"); return; }
+    partChanged();
+    history.check();
+    UI.toast(`Deleted the part "${part.name}"`, { action: { label: "Undo", onClick: undo } });
+  }
+
+  function clearPart() {
+    const rt = activeRt();
+    if (!rt) return;
+    const part = P.currentPart(project, rt.track);
+    rt.view.clear();
+    history.check();
+    UI.toast(`Cleared "${part.name}"`, { action: { label: "Undo", onClick: undo } });
   }
 
   pbNew.addEventListener("click", () => { P.addPart(project, active); partChanged(); });
   pbDup.addEventListener("click", () => {
     P.duplicatePart(project, activeRt().track.currentPartId);
-    partChanged();
-  });
-  pbRename.addEventListener("click", () => renamePart(activeRt().track.currentPartId));
-  pbDelete.addEventListener("click", () => {
-    const part = P.currentPart(project, activeRt().track);
-    const used = project.timeline.clips.filter((c) => c.partId === part.id).length;
-    const warn = [];
-    if (part.notes.length) warn.push(`its ${part.notes.length} notes`);
-    if (used) warn.push(`${used} clip(s) in the song`);
-    if (warn.length && !confirm(`Delete "${part.name}"? This removes ${warn.join(" and ")}.`)) return;
-    P.deletePart(project, part.id);
     partChanged();
   });
 
@@ -910,10 +1081,10 @@
     if (linesView) linesView.render();
     if (songView && active === SONG) songView.render();
     history.check();
-    statusHint.textContent = sec ? `Looping "${sec.name}" (${L.fmtPos(sec.start)} → ${L.fmtPos(sec.end)}) — click outside the sections to play the whole song` : "Loop off — the whole song plays";
+    say(sec ? `Looping "${sec.name}" (${L.fmtPos(sec.start)} → ${L.fmtPos(sec.end)}) — click outside the sections to play the whole song` : "Loop off — the whole song plays");
   }
 
-  // --- Parts library + MIDI files (part bar) --------------------------------
+  // --- Parts library + MIDI files -----------------------------------------------
 
   /** Ask for a file (accept = extensions) → the File, or null. */
   function pickFile(accept) {
@@ -926,51 +1097,74 @@
     });
   }
 
-  pbToLib.addEventListener("click", async () => {
-    const rt = activeRt();
+  async function savePartToLibrary(rt) {
     if (!rt || rt.track.type === "audio") return;
     const part = P.currentPart(project, rt.track);
-    if (!part.notes.length) { statusHint.textContent = "This part is empty — nothing to keep"; return; }
-    const name = prompt("Name it in your parts library", part.name);
+    if (!part.notes.length) { say("This part is empty — nothing to keep"); return; }
+    const name = await UI.prompt("Save to your parts library", part.name, { label: "Reuse it in any song: Browser → Parts.", ok: "Save" });
     if (name === null) return;
     try {
       const rec = await SoundPad.PartsLibrary.save({
         name, drums: rt.track.type === "drums", type: rt.track.type, preset: rt.track.preset,
         notes: part.notes, length: P.partLength(part), bpm: project.bpm,
       });
-      statusHint.textContent = `"${rec.name}" is in your parts library — Library ▾ adds it to any ${rt.track.type === "drums" ? "drum " : ""}track, in any song`;
+      browser.renderParts();
+      UI.toast(`"${rec.name}" is in your parts library`);
     } catch (err) {
-      statusHint.textContent = `Saving to the library failed: ${err.message || err}`;
+      say(`Saving to the library failed: ${err.message || err}`);
     }
-  });
+  }
 
-  pbFromLib.addEventListener("click", () => {
-    const rt = activeRt();
-    if (!rt || rt.track.type === "audio") return;
-    SoundPad.PartsLibrary.menu(pbFromLib, { drums: rt.track.type === "drums" }, (lib) => {
-      const part = P.addPart(project, rt.track.id, P._uniqueName(project, rt.track.id, lib.name, false));
-      part.notes = SoundPad.PartsLibrary.notesAt(lib).filter((n) => n.step < P.MAX_PART_STEPS);
-      P.setPartLength(part, lib.length);
-      partChanged();
+  function saveSelectionToLibrary() {
+    if (linesView) return linesView.saveToLibrary().then(() => browser.renderParts());
+  }
+
+  /** A library part → a new part on the open track (Patterns), or pasted into the selected line (Lines). */
+  function insertLibraryPart(lib) {
+    if (isLines()) {
+      if (!linesView.insertLibraryPart(lib)) say(lib.kind === "drums" ? "Select a drum line first" : "Select a line with notes (not drums) first");
       history.check();
-      statusHint.textContent = `Added "${part.name}" from the library — place it on the Song timeline`;
-    });
-  });
-
-  pbMidiOut.addEventListener("click", () => {
+      return;
+    }
     const rt = activeRt();
+    if (!rt || rt.track.type === "audio" || (rt.track.type === "drums") !== (lib.kind === "drums")) {
+      say(lib.kind === "drums" ? "Open a drum track to add a drum part" : "Open an instrument track (not drums) to add this part");
+      return;
+    }
+    const part = P.addPart(project, rt.track.id, P._uniqueName(project, rt.track.id, lib.name, false));
+    part.notes = SoundPad.PartsLibrary.notesAt(lib).filter((n) => n.step < P.MAX_PART_STEPS);
+    P.setPartLength(part, lib.length);
+    partChanged();
+    history.check();
+    say(`Added "${part.name}" from the library — place it on the Song timeline`);
+  }
+
+  /** Hear a library part with the open track's / selected line's instrument (or a fitting preview sound). */
+  async function previewLibraryPart(lib) {
+    await engine.init();
+    const drums = lib.kind === "drums";
+    let inst = null;
+    const rt = isLines() ? linesView && linesView.selectedRow && linesView.selectedRow.rt : activeRt();
+    if (rt && rt.track.type !== "audio" && (rt.track.type === "drums") === drums) inst = rt.instrument;
+    if (!inst) {
+      const type = drums ? "drums" : lib.type && lib.type !== "drums" && lib.type !== "audio" ? lib.type : "synth";
+      const preset = drums ? "hard" : lib.preset || "saw-lead";
+      const key = `${type}|${preset}`;
+      if (!previewInsts.has(key)) previewInsts.set(key, SoundPad.Instruments.get(type).create(engine, null, preset, {}));
+      inst = previewInsts.get(key);
+    }
+    const sps = engine.secondsPerStep(), t0 = engine.ctx.currentTime + 0.05;
+    lib.notes.filter((n) => n.step < 64).forEach((n) => inst.trigger(n.key, t0 + n.step * sps, Math.max(0.05, n.len * sps * 0.95), n.vel ?? SoundPad.DEFAULT_VEL, n.art));
+  }
+
+  function exportPartMidi(rt) {
     if (!rt || rt.track.type === "audio") return;
     const part = P.currentPart(project, rt.track);
-    if (!part.notes.length) { statusHint.textContent = "This part is empty — nothing to export"; return; }
+    if (!part.notes.length) { say("This part is empty — nothing to export"); return; }
     const data = SoundPad.MidiFile.partToMidi(part, rt.track, project);
     SoundPad.Export.download(new Blob([data], { type: "audio/midi" }), `${part.name.replace(/[\\/:*?"<>|]+/g, "_")}.mid`);
-    statusHint.textContent = `Saved "${part.name}.mid"`;
-  });
-
-  pbMidiIn.addEventListener("click", async () => {
-    const file = await pickFile(".mid,.midi,audio/midi");
-    if (file) importMidi(file, activeRt());
-  });
+    say(`Saved "${part.name}.mid"`);
+  }
 
   /**
    * A MIDI file → notes. Lines: every MIDI track becomes a new line. Patterns: a single
@@ -982,10 +1176,10 @@
     try {
       mf = SoundPad.MidiFile.read(await file.arrayBuffer());
     } catch (err) {
-      statusHint.textContent = `Can't read "${file.name}": ${err.message || err}`;
+      say(`Can't read "${file.name}": ${err.message || err}`);
       return;
     }
-    if (!mf.tracks.length) { statusHint.textContent = `"${file.name}" has no notes`; return; }
+    if (!mf.tracks.length) { say(`"${file.name}" has no notes`); return; }
     const base = file.name.replace(/\.midi?$/i, "").slice(0, 30);
     // An empty song takes the file's tempo.
     const empty = isLines() ? !L.end(project) : !P.songEnd(project) && project.parts.every((x) => !x.notes.length);
@@ -1017,7 +1211,7 @@
       });
       mountProject(project, LINES);
       history.check();
-      statusHint.textContent = `Imported ${add.length} line${add.length === 1 ? "" : "s"} from "${file.name}"${add.length < mf.tracks.length ? ` (${mf.tracks.length - add.length} didn't fit — 32 lines max)` : ""}${tempoNote}`;
+      say(`Imported ${add.length} line${add.length === 1 ? "" : "s"} from "${file.name}"${add.length < mf.tracks.length ? ` (${mf.tracks.length - add.length} didn't fit — 32 lines max)` : ""}${tempoNote}`);
       return;
     }
     const fits = rt && rt.track.type !== "audio" && mf.tracks.length === 1 && (rt.track.type === "drums") === mf.tracks[0].drums;
@@ -1027,7 +1221,7 @@
       part.notes = fit(t.notes.filter((n) => n.step < P.MAX_PART_STEPS), rt.track);
       partChanged();
       history.check();
-      statusHint.textContent = `Imported "${file.name}" as the part "${part.name}" (${part.notes.length} notes)${tempoNote}`;
+      say(`Imported "${file.name}" as the part "${part.name}" (${part.notes.length} notes)${tempoNote}`);
       return;
     }
     const room = P.MAX_TRACKS - project.tracks.length;
@@ -1042,7 +1236,7 @@
     });
     mountProject(project, SONG);
     history.check();
-    statusHint.textContent = `Imported ${add.length} track${add.length === 1 ? "" : "s"} from "${file.name}" — placed at bar 1 on the Song timeline${tempoNote}`;
+    say(`Imported ${add.length} track${add.length === 1 ? "" : "s"} from "${file.name}" — placed at bar 1 on the Song timeline${tempoNote}`);
   }
 
   // --- Save / load ---------------------------------------------------
@@ -1054,27 +1248,38 @@
     return rec;
   }
 
-  async function saveCurrent() {
-    project.name = (seqNameInput.value || "").trim() || "Untitled song";
+  const autoJson = () => JSON.stringify(isLines() ? L.toRecord(project) : project, (k, v) => (VIEW_KEYS.has(k) ? undefined : v));
+  const dirty = () => !!project && autoJson() !== savedJson;
+
+  async function saveCurrent(asName = null) {
+    project.name = (asName ?? seqNameInput.value ?? "").trim() || "Untitled song";
     let record;
     try {
       record = await SoundPad.Store.save(currentRecord());
     } catch (err) {
-      statusHint.textContent = `Saving failed: ${err.message || err}`;
+      say(`Saving failed: ${err.message || err}`);
       return;
     }
     currentSeqId = record.id;
     seqNameInput.value = record.name;
     markAutosaved();
+    savedJson = autoJson();
     SoundPad.Store.clearAutosave(mode);           // saved for real: nothing to restore
-    statusHint.textContent = `Saved "${record.name}"${SoundPad.Store.folder ? ` in ${SoundPad.Store.folder}` : ""}`;
+    UI.toast(`Saved "${record.name}"`);
+    say(`Saved "${record.name}"${SoundPad.Store.folder ? ` in ${SoundPad.Store.folder}` : ""}`);
     renderLibrary();
+  }
+
+  async function saveAs() {
+    const name = await UI.prompt("Save as", (seqNameInput.value || project.name || "").trim(), { label: "A new name keeps the old song as it was.", ok: "Save" });
+    if (name === null || !name.trim()) return;
+    seqNameInput.value = name.trim();
+    saveCurrent(name.trim());
   }
 
   // --- Autosave: the work in progress, every few seconds (in the storage folder) ----------
 
   const lastAuto = { patterns: null, lines: null };
-  const autoJson = () => JSON.stringify(isLines() ? L.toRecord(project) : project, (k, v) => (VIEW_KEYS.has(k) ? undefined : v));
   /** The open project as it is now counts as saved (a fresh / loaded / just-saved song needs no autosave). */
   function markAutosaved() { if (project) lastAuto[mode] = autoJson(); }
 
@@ -1107,7 +1312,8 @@
     $("restoreBtn").onclick = () => {
       restoreBar.classList.add("hidden");
       openRecord(a.record, a.seqId || null, a.name || a.record.name || "");
-      statusHint.textContent = "Restored your unsaved work — Save to keep it";
+      savedJson = null;
+      say("Restored your unsaved work — Save to keep it");
       lastAuto[mode] = null;                      // still unsaved: keep autosaving it
     };
     $("restoreDiscard").onclick = () => {
@@ -1116,71 +1322,102 @@
     };
   }
 
+  /** File ▾ → New / template: a fresh song (the kind the template is), after asking if this one has unsaved changes. */
+  async function newSong(tpl) {
+    if (dirty() && (L.isLines(project) ? L.end(project) : P.songEnd(project) || project.parts.some((x) => x.notes.length))) {
+      const ok = await UI.confirm("Start a new song?", `"${seqNameInput.value || "This song"}" has changes that aren't saved. Save it first if you want to keep them.`, { ok: "New song", danger: true });
+      if (!ok) return;
+    }
+    const next = tpl.build();
+    const kind = L.isLines(next) ? "lines" : "patterns";
+    showStopped();
+    if (kind !== mode) {
+      history.check();
+      parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park(), savedJson };
+      parked[kind] = null;
+    }
+    mountProject(next, kind === "lines" ? LINES : next.timeline && next.timeline.clips.length ? SONG : "");
+    history.reset();
+    currentSeqId = null;
+    seqNameInput.value = tpl.songName || "";
+    savedJson = autoJson();
+    markAutosaved();
+    renderLibrary();
+    say(tpl.hint || `New song: ${tpl.name}`);
+  }
+
   /** True peak (linear) → "−1.1 dBTP". */
   const fmtTp = (tp) => (tp > 0 ? `${(20 * Math.log10(tp)).toFixed(1)} dBTP` : "−∞ dBTP");
 
-  /** Render the whole song offline and download it as a .wav (mix, effects and master included). */
-  async function exportWav() {
+  let exporting = false;
+  /** Render the whole song offline and download it (fmt: wav16 | wav24 | mp3 | stems | midi). */
+  async function exportSong(fmt) {
+    if (exporting) return;
     if (isLines() ? !L.end(project) : !P.songEnd(project)) {
-      statusHint.textContent = isLines()
-        ? "Nothing to export yet — write some notes in the lines first"
-        : "Nothing to export yet — place parts on the Song timeline first";
+      say(isLines() ? "Nothing to export yet — write some notes in the lines first" : "Nothing to export yet — place parts on the Song timeline first");
       return;
     }
     const safe = (s) => s.replace(/[\\/:*?"<>|]+/g, "_");
     const name = safe((seqNameInput.value || project.name || "").trim() || "Sound Pad song");
-    const fmt = exportFmt.value;
-    exportBtn.disabled = true;
-    const label = exportBtn.textContent;
+    exporting = true;
+    fileBtn.textContent = "Rendering…";
+    fileBtn.disabled = true;
     await new Promise((r) => setTimeout(r, 0));
-    exportBtn.textContent = "Rendering…";
     try {
       if (fmt === "midi") {
         const data = SoundPad.MidiFile.fromProject(project);
         SoundPad.Export.download(new Blob([data], { type: "audio/midi" }), `${name}.mid`);
-        statusHint.textContent = `Exported "${name}.mid" — every track's notes (drums on channel 10), tempo and time signature`;
+        say(`Exported "${name}.mid" — every track's notes (drums on channel 10), tempo and time signature`);
         return;
       }
       if (fmt === "stems") {
         const stems = await SoundPad.Export.stems(project, {
           bits: 24,
-          onProgress: (i, n, track) => { statusHint.textContent = `Rendering stem ${i + 1} / ${n}: ${track}…`; },
+          onProgress: (i, n, track) => say(`Rendering stem ${i + 1} / ${n}: ${track}…`),
         });
         // One download per stem (the browser may ask once to allow several files).
         for (const st of stems) {
           SoundPad.Export.download(st.blob, `${name} - ${safe(st.name)}.wav`);
           await new Promise((r) => setTimeout(r, 350));
         }
-        statusHint.textContent = `Exported ${stems.length} stems (24-bit, same length — drop them in at 0:00)`;
+        say(`Exported ${stems.length} stems (24-bit, same length — drop them in at 0:00)`);
         return;
       }
       if (fmt === "mp3") {
-        statusHint.textContent = "Rendering and encoding MP3…";
+        say("Rendering and encoding MP3…");
         const r = await SoundPad.Export.mp3(project, { kbps: 320 });
         SoundPad.Export.download(r.blob, `${name}.mp3`);
         const m = Math.floor(r.seconds / 60), s = Math.round(r.seconds % 60);
-        statusHint.textContent = `Exported "${name}.mp3" (320 kbps) · ${m}:${String(s).padStart(2, "0")} · ${Number.isFinite(r.lufs) ? r.lufs.toFixed(1) + " LUFS" : "silent"} · true peak ${fmtTp(r.truePeak)} · ${(r.blob.size / 1048576).toFixed(1)} MB`;
+        say(`Exported "${name}.mp3" (320 kbps) · ${m}:${String(s).padStart(2, "0")} · ${Number.isFinite(r.lufs) ? r.lufs.toFixed(1) + " LUFS" : "silent"} · true peak ${fmtTp(r.truePeak)} · ${(r.blob.size / 1048576).toFixed(1)} MB`);
         return;
       }
+      say("Rendering…");
       const bits = fmt === "wav24" ? 24 : 16;
       const { blob, seconds, truePeak, lufs } = await SoundPad.Export.wav(project, { bits });
       SoundPad.Export.download(blob, `${name}.wav`);
       const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
       const lu = Number.isFinite(lufs) ? `${lufs.toFixed(1)} LUFS` : "silent";
-      statusHint.textContent = `Exported "${name}.wav" (${bits}-bit) · ${m}:${String(s).padStart(2, "0")} · ${lu} · true peak ${fmtTp(truePeak)}`;
+      say(`Exported "${name}.wav" (${bits}-bit) · ${m}:${String(s).padStart(2, "0")} · ${lu} · true peak ${fmtTp(truePeak)}`);
+      UI.toast(`Exported "${name}.wav" · ${lu}`);
     } catch (err) {
-      statusHint.textContent = `Export failed: ${err.message || err}`;
+      say(`Export failed: ${err.message || err}`);
       console.error(err);
     } finally {
-      exportBtn.disabled = false;
-      exportBtn.textContent = label;
+      exporting = false;
+      fileBtn.textContent = "File ▾";
+      fileBtn.disabled = false;
     }
   }
 
   async function loadSequence(id) {
     const rec = await SoundPad.Store.get(id);
     if (!rec) return;
+    if (dirty() && (isLines() ? L.end(project) : P.songEnd(project) || project.parts.some((x) => x.notes.length))) {
+      const ok = await UI.confirm(`Open "${rec.name}"?`, `"${seqNameInput.value || "This song"}" has changes that aren't saved.`, { ok: "Open", danger: true });
+      if (!ok) return;
+    }
     openRecord(rec, rec.id, rec.name);
+    say(`Opened "${rec.name}"`);
   }
 
   /** Open a saved (or autosaved) record; the other kind switches mode — what you had open there stays parked. */
@@ -1190,7 +1427,7 @@
     if (kind !== mode) {
       showStopped();
       history.check();
-      parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park() };
+      parked[mode] = { project, seqId: currentSeqId, active, name: seqNameInput.value, history: history.park(), savedJson };
       parked[kind] = null;
     }
     mountProject(kind === "lines" ? L.fromRecord(rec) : P.fromRecord(rec), kind !== mode ? (kind === "lines" ? LINES : "") : undefined);
@@ -1198,15 +1435,19 @@
     currentSeqId = seqId;
     seqNameInput.value = name || project.name;
     markAutosaved();
-    buildAddMenu();
+    savedJson = autoJson();
+    browser.renderSounds();
     renderLibrary();
   }
 
-  async function deleteSequence(id) {
-    await SoundPad.Store.remove(id);
-    if (currentSeqId === id) currentSeqId = null;
-    Object.values(parked).forEach((w) => { if (w && w.seqId === id) w.seqId = null; });
+  async function deleteSequence(rec) {
+    const ok = await UI.confirm(`Delete "${rec.name}"?`, "The saved song file is removed from the storage folder. This can't be undone.", { ok: "Delete", danger: true });
+    if (!ok) return;
+    await SoundPad.Store.remove(rec.id);
+    if (currentSeqId === rec.id) currentSeqId = null;
+    Object.values(parked).forEach((w) => { if (w && w.seqId === rec.id) w.seqId = null; });
     renderLibrary();
+    say(`Deleted "${rec.name}"`);
   }
 
   async function renderLibrary() {
@@ -1216,7 +1457,7 @@
     if (!list.length) {
       const empty = document.createElement("li");
       empty.className = "lib-empty";
-      empty.textContent = "No saved projects yet — make something and hit Save.";
+      empty.textContent = "No saved songs yet — make something and press Save (Ctrl+S).";
       libListEl.appendChild(empty);
       return;
     }
@@ -1228,6 +1469,7 @@
       const name = document.createElement("span");
       name.className = "name";
       name.textContent = rec.name;
+      name.title = `${rec.name} — double-click to open`;
 
       const lines = L.isLines(rec);
       const kind = document.createElement("span");
@@ -1239,31 +1481,68 @@
       meta.className = "meta";
       if (lines) {
         const ls = Array.isArray(rec.lines) ? rec.lines : [];
-        const notes = ls.reduce((a, l) => a + (Array.isArray(l.notes) ? l.notes.length : 0), 0);
-        meta.textContent = `${rec.bpm} BPM · ${ls.length} lines · ${notes} notes`;
+        meta.textContent = `${rec.bpm} BPM · ${ls.length} lines`;
       } else {
         const tracks = Array.isArray(rec.tracks) ? rec.tracks.length : 0;
-        const parts = Array.isArray(rec.parts) ? rec.parts.length : 0;
-        meta.textContent = `${rec.bpm} BPM · ${tracks} tracks · ${parts} parts`;
+        meta.textContent = `${rec.bpm} BPM · ${tracks} tracks`;
       }
-
-      const spacer = document.createElement("span");
-      spacer.className = "spacer";
 
       const loadBtn = document.createElement("button");
       loadBtn.className = "load";
-      loadBtn.textContent = "Load";
+      loadBtn.textContent = "Open";
       loadBtn.addEventListener("click", () => loadSequence(rec.id));
 
       const delBtn = document.createElement("button");
       delBtn.className = "del";
       delBtn.textContent = "Delete";
-      delBtn.addEventListener("click", () => deleteSequence(rec.id));
+      delBtn.addEventListener("click", () => deleteSequence(rec));
 
-      li.append(kind, name, meta, spacer, loadBtn, delBtn);
+      li.addEventListener("dblclick", () => loadSequence(rec.id));
+      li.append(name, kind, meta, loadBtn, delBtn);
       libListEl.appendChild(li);
     });
   }
+
+  // --- File menu --------------------------------------------------------------
+
+  function fileMenu() {
+    const T = SoundPad.Templates;
+    return [
+      { heading: "New song" },
+      ...T.list.map((t) => ({ label: t.name, hint: t.kind === "lines" ? "Lines" : "Patterns", title: t.desc, onClick: () => newSong(t) })),
+      "-",
+      { label: "Open…", hint: "Browser → Songs", onClick: () => showPane("songs") },
+      { label: "Save", hint: "Ctrl+S", onClick: () => saveCurrent() },
+      { label: "Save as…", onClick: () => saveAs() },
+      "-",
+      { label: "Export", sub: [
+        { label: "WAV 16-bit", hint: "release", onClick: () => exportSong("wav16") },
+        { label: "WAV 24-bit", hint: "mastering", onClick: () => exportSong("wav24") },
+        { label: "MP3 320 kbps", hint: "sharing", onClick: () => exportSong("mp3") },
+        { label: "Stems", hint: "one WAV per track", onClick: () => exportSong("stems") },
+        { label: "MIDI file", hint: "the notes", onClick: () => exportSong("midi") },
+      ] },
+      { label: "Import MIDI file…", onClick: async () => { const f = await pickFile(".mid,.midi,audio/midi"); if (f) importMidi(f, activeRt()); } },
+      { label: "Import audio", sub: [
+        { label: "Sample → Sampler track…", onClick: importers.sample },
+        { label: "Drum kit folder…", onClick: importers.kit },
+        { label: "Cabinet IR…", onClick: importers.cab },
+        { label: "Reverb IR…", onClick: importers.reverb },
+      ] },
+      "-",
+      { label: isLines() ? "Convert to Patterns song…" : "Convert to Lines song…", onClick: () => convertProject() },
+      { label: "Storage folder…", disabled: !SoundPad.Store.useServer, onClick: () => chooseFolder() },
+      { label: "Recording latency…", onClick: () => audioRec.settings() },
+      "-",
+      { label: "Show hints in the editors", checked: document.body.classList.contains("show-hints"), onClick: () => {
+        document.body.classList.toggle("show-hints");
+        store("soundpad.hints", document.body.classList.contains("show-hints") ? "1" : "0");
+      } },
+      { label: "UI size: automatic for this screen", onClick: () => { UI.setScale(UI.autoScale(), false); store(UI.KEY, "auto"); } },
+    ];
+  }
+  fileBtn.addEventListener("click", () => UI.menu(fileBtn, fileMenu()));
+  if (load("soundpad.hints", "0") === "1") document.body.classList.add("show-hints");
 
   // --- Playhead + position (decoupled from audio clock) --------------
 
@@ -1277,8 +1556,8 @@
     const bar = Math.floor(step / P.BAR) + 1;
     const beat = Math.floor((step % P.BAR) / SoundPad.Meter.beat) + 1;
     const what = isLines() ? "Lines" : song ? "Song" : player.patternPart()?.name || "Part";
-    posEl.textContent = `${what} · Bar ${bar} · ${beat}`;
-    posEl.title = isLines() ? "Playing every line together" : song ? "Playing the whole song" : `Playing only "${what}" (this track's open part)`;
+    posEl.textContent = `${what} · ${bar} · ${beat}`;
+    posEl.title = isLines() ? "Playing every line together · bar · beat" : song ? "Playing the whole song · bar · beat" : `Playing only "${what}" (this track's open part) · bar · beat`;
   }
 
   function clearPlayheads() {
@@ -1310,12 +1589,10 @@
 
   playBtn.addEventListener("click", togglePlay);
   recBtn.addEventListener("click", toggleRecord);
-  clearBtn.addEventListener("click", clearActive);
   songTab.addEventListener("click", () => setActive(SONG));
   mixerTab.addEventListener("click", () => setActive(MIXER));
   linesTab.addEventListener("click", () => setActive(LINES));
   modeBtns.forEach((b) => b.addEventListener("click", () => switchMode(b.dataset.mode)));
-  exportBtn.addEventListener("click", exportWav);
 
   bpmInput.addEventListener("change", () => {
     engine.setBpm(parseInt(bpmInput.value, 10));
@@ -1324,12 +1601,12 @@
   });
   meterInput.addEventListener("change", () => {
     const m = SoundPad.Meter.parse(meterInput.value);
-    if (!m) { meterInput.value = SoundPad.Meter.label(); statusHint.textContent = "Time signature: like 4/4, 3/4, 6/8, 7/8, 5/4 (bottom number 2, 4, 8 or 16)"; return; }
+    if (!m) { meterInput.value = SoundPad.Meter.label(); say("Time signature: like 4/4, 3/4, 6/8, 7/8, 5/4 (bottom number 2, 4, 8 or 16)"); return; }
     showStopped();
     project.meter = m;
     mountProject(project);                   // every grid / ruler redraws with the new bar length
     history.check();
-    statusHint.textContent = `Time signature ${SoundPad.Meter.label()}: a bar is ${SoundPad.Meter.bar} sixteenths — notes stay where they are`;
+    say(`Time signature ${SoundPad.Meter.label()}: a bar is ${SoundPad.Meter.bar} sixteenths — notes stay where they are`);
   });
   swingInput.addEventListener("change", () => {
     project.swing = P.clampSwing(swingInput.value);
@@ -1337,14 +1614,24 @@
   });
   volumeInput.addEventListener("input", () => engine.setVolume(parseFloat(volumeInput.value)));
 
-  saveBtn.addEventListener("click", saveCurrent);
-  seqNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") saveCurrent(); });
+  saveBtn.addEventListener("click", () => saveCurrent());
+  seqNameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveCurrent(); seqNameInput.blur(); } });
 
   document.addEventListener("keydown", (e) => {
-    if (e.repeat || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
     const k = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    // App shortcuts that work everywhere (also while typing a name).
+    if (mod && k === "s") { e.preventDefault(); saveCurrent(); return; }
+    if (mod && (k === "=" || k === "+")) { e.preventDefault(); UI.step(1); return; }
+    if (mod && k === "-") { e.preventDefault(); UI.step(-1); return; }
+    if (mod && k === "0") { e.preventDefault(); UI.setScale(UI.autoScale(), false); store(UI.KEY, "auto"); return; }
+    if (e.repeat || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (document.querySelector(".ui-modal")) return;        // a dialog is open
+    if (mod && k === "b") { e.preventDefault(); toggleSidebar(); return; }
+    if (mod && k === "p") { e.preventDefault(); toggleDock(); return; }
+    if (k === "f1" || (e.key === "?" && !mod)) { e.preventDefault(); UI.help(); return; }
     // Ctrl / Cmd combinations are editing shortcuts (Lines: copy / paste…) — never play, record or notes.
-    if (e.ctrlKey || e.metaKey) {
+    if (mod) {
       if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); return; }
       if (active === LINES && linesView.handleKey(k, e)) e.preventDefault();
@@ -1368,12 +1655,18 @@
     switchMode,
     get mixerView() { return mixerView; },
     checkpoint: () => history.check(),         // record an undo step after an async edit (imports…)
+    undo: () => undo(),
     midi: { note: (k, v) => midiNote(k, v), off: (k) => midiNoteOff(k) },
     finishTake,
     importMidi: (file, trackId) => importMidi(file, trackId ? rtOf(trackId) : activeRt()),
     autosaveNow: () => autosaveNow(),
     save: () => saveCurrent(),
+    newSong: (id) => newSong(SoundPad.Templates.list.find((t) => t.id === id)),
+    setFocus: (id) => setFocus(id),
+    showDockTab,
+    get focusId() { return focusId; },
     get overview() { return overview; },
+    get browser() { return browser; },
     get tracks() { return rts; },
     player,
     engine,
@@ -1390,24 +1683,26 @@
   showStoreNote();
 
   /** Pick another storage folder (a path typed in — the browser can't hand out folder paths). */
-  folderBtn.addEventListener("click", async () => {
+  async function chooseFolder() {
     const cur = SoundPad.Store.folder || "";
-    const next = prompt(
-      "Storage folder — a full path on this computer, e.g. D:\\Music\\Sound Pad\n" +
-      "Songs, the parts library, your synth sounds, samples and the autosave go there (it's created if needed).\n" +
-      "Leave it empty for the app's own folder.", cur);
+    const next = await UI.prompt("Storage folder", cur, {
+      label: "A full path on this computer, e.g. D:\\Music\\Sound Pad. Songs, the parts library, your synth sounds, samples and the autosave go there (it's created if needed). Empty = the app's own folder.",
+      ok: "Use this folder",
+    });
     if (next === null || next.trim() === cur) return;
-    const copy = confirm("Copy your saved songs, parts, sounds and samples into the new folder too?\n(Nothing already there is overwritten.)");
+    const copy = await UI.confirm("Copy what you have?", "Copy your saved songs, parts, sounds and samples into the new folder too? Nothing already there is overwritten.", { ok: "Copy", cancel: "Don't copy" });
     try {
       const st = await SoundPad.Store.setFolder(next.trim(), copy);
       await Promise.all([SoundPad.Samples.scan(), SoundPad.SynthUser.load().catch(() => {})]);
       showStoreNote();
       renderLibrary();
-      statusHint.textContent = `Saving everything in ${st.folder} now${copy ? " (copied what you had)" : ""}`;
+      browser.renderParts();
+      say(`Saving everything in ${st.folder} now${copy ? " (copied what you had)" : ""}`);
     } catch (err) {
-      statusHint.textContent = `Couldn't use that folder: ${err.message || err}`;
+      say(`Couldn't use that folder: ${err.message || err}`);
     }
-  });
+  }
+  folderBtn.addEventListener("click", chooseFolder);
   engine.setVolume(parseFloat(volumeInput.value));
   undoBtn.addEventListener("click", undo);
   redoBtn.addEventListener("click", redo);
@@ -1457,11 +1752,11 @@
       SoundPad.Midi.onNoteOff = midiNoteOff;
       const names = await SoundPad.Midi.connect(midiNote);
       showMidi(names);
-      statusHint.textContent = names.length
-        ? `MIDI: ${names.join(", ")} — it plays the open line / track (REC records it)`
-        : "MIDI is on — plug in a keyboard (it's picked up automatically)";
+      say(names.length
+        ? `MIDI: ${names.join(", ")} — it plays the open line / track (● records it)`
+        : "MIDI is on — plug in a keyboard (it's picked up automatically)");
     } catch (err) {
-      statusHint.textContent = `MIDI unavailable: ${err.message || err}`;
+      say(`MIDI unavailable: ${err.message || err}`);
     }
   });
   if (!SoundPad.Midi.supported) midiBtn.disabled = true;
@@ -1474,7 +1769,9 @@
     mountProject(P.create());
     history.reset();
     markAutosaved();
-    buildAddMenu();
+    savedJson = autoJson();
+    browser.renderSounds();
+    browser.renderParts();
     renderLibrary();
     drawLoop();
     offerRestore();

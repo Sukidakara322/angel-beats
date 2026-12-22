@@ -387,7 +387,17 @@ SoundPad.synthSchema = (track) => {
     if (p.lSync === "free") s.push(range("LFO", "lRate", "Rate", 0.05, 20, 0.01, "Hz", { scale: "log" }));
     s.push(range("LFO", "lDepth", "Depth", 0, 1, 0.01, "%"));
   }
-  return s;
+  // Pictures you can drag: the filter's curve and both envelopes.
+  const at = (group, item) => { const i = s.findIndex((x) => x.group === group); s.splice(i < 0 ? s.length : i + 1, 0, item); };
+  if (p.fType !== "off") {
+    at("Filter", { group: "Filter", type: "graph", kind: "filter", id: "g.filter", ids: { type: "fType", cut: "fCut", res: "fRes" } });
+    if (p.fEnv) s.splice(s.findIndex((x) => x.group === "Filter env"), 0, { group: "Filter env", type: "graph", kind: "adsr", id: "g.fenv", label: "filter envelope", ids: { a: "fA", d: "fD", s: "fS", r: "fR" } });
+  }
+  s.splice(s.findIndex((x) => x.group === "Amp"), 0, { group: "Amp", type: "graph", kind: "adsr", id: "g.amp", label: "volume envelope", ids: { a: "aA", d: "aD", s: "aS", r: "aR" } });
+  // Tab pages: what makes the sound · the filter · the envelopes · movement.
+  const TABS = { Voice: "Sound", "Osc 1": "Sound", "Osc 2": "Sound", "Osc 3": "Sound", Mix: "Sound", FM: "Sound",
+    Filter: "Filter", "Filter env": "Filter", Amp: "Envelopes", Pitch: "Envelopes", Vibrato: "Modulation", LFO: "Modulation" };
+  return s.map((x) => ({ ...x, tab: TABS[x.group] || "Sound" }));
 };
 
 // --- Instrument -------------------------------------------------------
@@ -760,13 +770,13 @@ SoundPad.Instruments.register("synth", {
     title: "Keep this sound as your own preset (My sounds) — for any track, in any song",
     onClick: async () => {
       const cur = SoundPad.synthPreset(track.preset);
-      const name = prompt("Name your sound", cur.user ? cur.name : `${cur.name} (mine)`);
+      const name = await SoundPad.UI.prompt("Save as your own sound", cur.user ? cur.name : `${cur.name} (mine)`, { label: "It appears under “My sounds” — for any synth track, in any song.", ok: "Save" });
       if (name === null) return;
       try {
         const id = await SoundPad.SynthUser.save(name, SoundPad.synthParams(track.preset, track.params));
         onSaved(id);
       } catch (err) {
-        alert(`Saving the preset failed: ${err.message || err}`);
+        SoundPad.UI.toast(`Saving the preset failed: ${err.message || err}`, { kind: "warn" });
       }
     },
   }],

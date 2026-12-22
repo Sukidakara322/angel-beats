@@ -96,7 +96,7 @@ SoundPad.AudioView = class AudioView {
         this.refresh();
         if (SoundPad.app && SoundPad.app.checkpoint) SoundPad.app.checkpoint();
       } catch (err) {
-        alert(`Import failed: ${err.message || err}`);
+        SoundPad.UI.toast(`Import failed: ${err.message || err}`, { kind: "warn" });
       }
     });
     input.click();
@@ -107,7 +107,7 @@ SoundPad.AudioView = class AudioView {
   highlightColumn() {}
   clearPlayhead() {}
   clear() {
-    if (!(this.track.audio || []).length || !confirm("Remove every clip of this audio track? (The files stay in samples/user.)")) return;
+    if (!(this.track.audio || []).length) return;
     this.track.audio = [];
     this.refresh();
   }

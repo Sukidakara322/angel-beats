@@ -56,6 +56,17 @@ SoundPad.trackFxSchema = (project, track) => [
     options: [["", "Master"], ...SoundPad.Project.buses(project).map((b) => [b.id, `Bus: ${b.name}`])] },
 ];
 
+/** Tab pages + the EQ curve and the compressor's live gain reduction (a channel's nodes, if built). */
+SoundPad.fxTabs = (schema, channel) => {
+  const TABS = { EQ: "EQ", "EQ bands": "EQ", Compressor: "Dynamics", "Dynamics & width": "Dynamics" };
+  const out = schema.map((x) => ({ ...x, tab: TABS[x.group] || "Sends & routing" }));
+  out.unshift({ group: "EQ", tab: "EQ", type: "graph", kind: "eq", id: "g.eq", tall: true });
+  const ci = out.findIndex((x) => x.group === "Compressor");
+  if (ci >= 0 && channel) out.splice(ci, 0, { group: "Compressor", tab: "Dynamics", type: "meter", id: "g.gr", label: "Reducing", max: 24, hot: 10,
+    read: () => (channel.n && channel.n.comp ? channel.n.comp.reduction : 0) });
+  return out;
+};
+
 /** A group bus's effects: the track chain without sidechain / performance / output. */
 SoundPad.busFxSchema = (project, bus) =>
   SoundPad.trackFxSchema(project, { ...bus, type: "drums" })
@@ -70,7 +81,9 @@ SoundPad.MixerView = class MixerView {
    * @param {object} o.engine
    * @param {function} o.onChange  mute / solo changed (other views refresh)
    */
-  constructor({ root, project, tracks, groups = [], engine, onChange, onRebuild }) {
+  constructor({ root, project, tracks, groups = [], engine, onChange, onRebuild, detailHost = null, onSelect = null }) {
+    this.detailHost = detailHost;  // where the effects of the picked strip go (the app's dock), else under the strips
+    this.onSelect = onSelect;      // a strip was clicked (the app focuses it and shows its effects)
     this.root = root;
     this.project = project;
     this.tracks = tracks;
@@ -96,17 +109,17 @@ SoundPad.MixerView = class MixerView {
             <button class="tbtn small" data-act="addBus" title="A group bus: send several tracks (e.g. all guitars) to one fader + effect chain">+ Bus</button>
           </div>
         </div>
-        <p class="song-hint">Click a strip to edit its effects below · double-click a fader to reset it to 0 dB, a pan to centre ·
+        <p class="song-hint">Click a strip to edit its effects (in the panel below: Effects) · double-click a fader to reset it to 0 dB, a pan to centre ·
           Reverb and Delay are shared: send any track to them with its Reverb / Delay knobs · Master = the level of the whole mix (and of the WAV export)</p>
         <div class="mx-strips" data-role="strips"></div>
-        <section class="mx-detail" data-role="detail"></section>
+        ${this.detailHost ? "" : '<section class="mx-detail" data-role="detail"></section>'}
       </section>`;
     this.stripsEl = this.root.querySelector('[data-role="strips"]');
-    this.detailEl = this.root.querySelector('[data-role="detail"]');
+    this.detailEl = this.detailHost || this.root.querySelector('[data-role="detail"]');
     const addBus = this.root.querySelector('[data-act="addBus"]');
     addBus.disabled = this.P.buses(this.project).length >= this.P.MAX_BUSES;
-    addBus.addEventListener("click", () => {
-      const name = prompt("Name the bus (e.g. Drums, Guitars, Vocals)", "Guitars");
+    addBus.addEventListener("click", async () => {
+      const name = await SoundPad.UI.prompt("New group bus", "Guitars", { label: "Name it (Drums, Guitars, Vocals…). Then send tracks to it: a track's Effects → Sends & routing → Send to.", ok: "Add bus" });
       if (name === null) return;
       const bus = this.P.addBus(this.project, name.trim() || "Bus");
       if (!bus) return;
@@ -150,6 +163,14 @@ SoundPad.MixerView = class MixerView {
     this._addBusStrip("master", "Master", "→ limiter → out", "#e6ebf2", () => mix().master,
       (g) => this._setMix("master", g), () => this.engine.masterPeak());
 
+    this._renderStates();
+    if (!this.onSelect) this._renderDetail();
+    this._startMeters();
+  }
+
+  /** Show the effects of `key` (a track / bus id, "master", "reverb", "delay") in the detail area. */
+  showDetail(key) {
+    this.selected = key;
     this._renderStates();
     this._renderDetail();
     this._startMeters();
@@ -331,6 +352,7 @@ SoundPad.MixerView = class MixerView {
   }
 
   select(key) {
+    if (this.onSelect) { this.selected = key; this._renderStates(); this.onSelect(key); return; }
     if (this.selected === key) return;
     this.selected = key;
     this._renderStates();
@@ -412,10 +434,10 @@ SoundPad.MixerView = class MixerView {
 
     const rt = this.tracks.find((r) => r.track.id === key);
     if (!rt) return;
-    const strip = this.strips.find((s) => s.key === key);
+    const strip = this.strips.find((s) => s.key === key) || { refreshBadges() {} };
     const panel = new SoundPad.ParamPanel(host, {
       title: `Effects — ${rt.track.name}`,
-      schema: () => SoundPad.trackFxSchema(this.project, rt.track),
+      schema: () => SoundPad.fxTabs(SoundPad.trackFxSchema(this.project, rt.track), rt.channel),
       values: () => ({ ...rt.track.fx, bus: rt.track.bus || "" }),
       edited: () => P.hasFx(rt.track),
       texts: { edited: "saved with this track", clean: "no effects", reset: "Reset effects" },
@@ -445,10 +467,10 @@ SoundPad.MixerView = class MixerView {
   /** A group bus: its effect chain + rename / delete. */
   _renderBusDetail(host, g) {
     const P = this.P, bus = g.track;
-    const strip = this.strips.find((s) => s.key === bus.id);
+    const strip = this.strips.find((s) => s.key === bus.id) || { refreshBadges() {} };
     const panel = new SoundPad.ParamPanel(host, {
       title: `Bus — ${bus.name}`,
-      schema: () => SoundPad.busFxSchema(this.project, bus),
+      schema: () => SoundPad.fxTabs(SoundPad.busFxSchema(this.project, bus), g.channel),
       values: () => bus.fx,
       edited: () => P.hasFx(bus),
       texts: { edited: "saved with the song", clean: "no effects", reset: "Reset effects" },
@@ -473,14 +495,14 @@ SoundPad.MixerView = class MixerView {
     tools.querySelector("span").textContent = names.length
       ? `Gets: ${names.join(", ")}`
       : "No tracks yet — pick a track's strip and set Output → Send to this bus";
-    tools.querySelector('[data-a="rename"]').addEventListener("click", () => {
-      const name = prompt("Rename bus", bus.name);
+    tools.querySelector('[data-a="rename"]').addEventListener("click", async () => {
+      const name = await SoundPad.UI.prompt("Rename the bus", bus.name, { ok: "Rename" });
       if (name === null) return;
       P.renameBus(this.project, bus.id, name);
       this.render();
     });
-    tools.querySelector('[data-a="delete"]').addEventListener("click", () => {
-      if (!confirm(`Delete the bus "${bus.name}"? Its tracks go straight to the master again.`)) return;
+    tools.querySelector('[data-a="delete"]').addEventListener("click", async () => {
+      if (!(await SoundPad.UI.confirm(`Delete the bus "${bus.name}"?`, "Its tracks go straight to the master again.", { ok: "Delete", danger: true }))) return;
       P.deleteBus(this.project, bus.id);
       this.onRebuild();
     });
@@ -560,7 +582,7 @@ SoundPad.MixerView = class MixerView {
   _drawSpectrum() {
     const c = this.specCanvas, an = this.engine._tap;
     if (!c || !an || !c.isConnected) return;
-    const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    const dpr = SoundPad.UI.dpr(), w = c.clientWidth, h = c.clientHeight;
     if (!w || !h) return;
     if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     if (!this._specBuf || this._specBuf.length !== an.frequencyBinCount) {
@@ -627,8 +649,9 @@ SoundPad.MixerView = class MixerView {
   _startMeters() {
     if (this._raf) return;
     const tick = () => {
-      // Stop when the tab is hidden; render() starts it again.
-      if (!this.root.offsetParent) { this._raf = null; return; }
+      // Stop when nothing of the mixer is on screen (the strips, or the master's readout in the dock); render() starts it again.
+      const readout = this.loudEls && this.loudEls.shortTerm.isConnected && this.loudEls.shortTerm.offsetParent;
+      if (!this.root.offsetParent && !readout) { this._raf = null; return; }
       this._raf = requestAnimationFrame(tick);
       this._drawMeters();
       this._drawLoudness();
@@ -641,7 +664,7 @@ SoundPad.MixerView = class MixerView {
     const MIN = -60, MAX = 6;
     for (const s of this.strips) {
       const c = s.canvas;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = SoundPad.UI.dpr();
       const w = c.clientWidth, h = c.clientHeight;
       if (!w || !h) continue;
       if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }

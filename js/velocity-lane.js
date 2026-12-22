@@ -44,7 +44,7 @@ SoundPad.VelocityLane = class VelocityLane {
 
   resize(width) {
     if (!width) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = SoundPad.UI.dpr();
     this.W = width;
     this.dpr = dpr;
     this.canvas.style.width = width + "px";
@@ -107,8 +107,7 @@ SoundPad.VelocityLane = class VelocityLane {
   }
 
   _apply(e) {
-    const r = this.canvas.getBoundingClientRect();
-    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const { x, y } = SoundPad.UI.pt(e, this.canvas);
     if (x < this.clipLeft) return;
     // The nearest note start (notes can start between 16ths: triplets, 1/32s); within a column's width.
     const notes = this.getNotes();

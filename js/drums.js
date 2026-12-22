@@ -125,7 +125,13 @@ SoundPad.DRUM_PARAMS = [
     { group: SoundPad.DRUM_NAMES[pad], id: pad + "Decay", label: "Decay", type: "range", min: 0.25, max: 2, step: 0.05, unit: "%" },
     { group: SoundPad.DRUM_NAMES[pad], id: pad + "Level", label: "Level", type: "range", min: -24, max: 6, step: 0.5, unit: "dB" },
   ]),
-];
+].map((item) => {
+  // Tab pages, so the panel stays short.
+  const pad = SoundPad.DRUM_PADS.find((d) => item.id.startsWith(d));
+  const tab = !pad ? "Kit & snare" : ["kick", "snare", "clap", "rim"].includes(pad) ? "Kit & snare"
+    : ["hat", "open", "ride", "crash"].includes(pad) ? "Cymbals" : "Toms & more";
+  return { ...item, tab };
+});
 
 SoundPad.DRUM_PARAM_DEFAULTS = {
   layer: "", layerLevel: -6,

@@ -7,143 +7,145 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">🥁 Sound&nbsp;Pad</div>
-    <div class="mode-switch" role="tablist" title="Two kinds of projects — each keeps its own open song while you switch">
-      <button id="modePatterns" data-mode="patterns" title="Parts per track, arranged on the Song timeline">Patterns</button>
-      <button id="modeLines" data-mode="lines" title="Every instrument is one line — write all melodies in one place">Lines</button>
-    </div>
-    <nav class="instruments">
-      <div class="instruments" id="trackTabs"><!-- one tab per track, built by app.js --></div>
-      <button class="inst song-tab hidden" id="linesTab" title="All instrument lines on one timeline">✎ Lines</button>
-      <div class="add-track">
-        <button class="inst add" id="addTrackBtn" title="Add an instrument track">+ Add track</button>
-        <div class="add-menu hidden" id="addMenu"><!-- built by app.js --></div>
+  <div class="app" id="app">
+    <!-- ===== Top bar: transport, song settings, file — always visible ===== -->
+    <header class="topbar">
+      <div class="brand" title="Sound Pad">🥁</div>
+      <div class="mode-switch" role="tablist" title="Two kinds of projects — each keeps its own open song while you switch">
+        <button id="modePatterns" data-mode="patterns" title="Parts per track, arranged on the Song timeline">Patterns</button>
+        <button id="modeLines" data-mode="lines" title="Every instrument is one line — write all melodies in one place">Lines</button>
       </div>
-      <button class="inst song-tab" id="songTab" title="Arrange parts on the timeline">♫ Song</button>
-      <button class="inst song-tab" id="mixerTab" title="Levels, pan and effects for every track">🎚 Mixer</button>
-    </nav>
-  </header>
 
-  <main class="stage" id="stage">
-    <!-- Transport -->
-    <section class="transport">
-      <button id="playBtn" class="tbtn play" title="Play / Stop (Space)">▶</button>
-      <button id="recBtn" class="tbtn rec" title="Arm recording (R)">● REC</button>
-      <button id="clearBtn" class="tbtn" title="Clear the open part (the timeline in Song, the selected line in Lines)">Clear</button>
-      <button id="undoBtn" class="tbtn" title="Undo (Ctrl+Z)" disabled>↶</button>
-      <button id="redoBtn" class="tbtn" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
-
-      <button id="midiBtn" class="tbtn" title="Connect a MIDI keyboard / pad controller: it plays (and records into) the open line or track">🎹 MIDI</button>
-
-      <span class="position" id="position">Bar 1 · 1</span>
-
-      <label class="ctrl">
-        <span>Tempo</span>
-        <input id="bpm" type="number" min="40" max="240" value="120" />
-        <em>BPM</em>
-      </label>
-
-      <label class="ctrl" title="Time signature of the whole song: 4/4, 3/4, 6/8, 7/8, 5/4… (tempo changes: Automation → Song · Tempo)">
-        <span>Time</span>
-        <input id="meter" type="text" value="4/4" maxlength="5" spellcheck="false" style="width: 46px" />
-      </label>
-
-      <label class="ctrl" title="Swing: pushes every off-beat 16th late. 50 = straight, 58 = light groove, 66 = triplet shuffle, 75 = hard shuffle">
-        <span>Swing</span>
-        <input id="swing" type="number" min="50" max="75" value="50" />
-        <em>%</em>
-      </label>
-
-      <label class="ctrl slider">
-        <span>Volume</span>
-        <input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" />
-      </label>
-
-      <span class="hint" id="statusHint"><!-- set by app.js --></span>
-      <div class="audio-warn hidden" id="audioWarn" role="alert">
-        <span id="audioWarnText"></span>
-        <button id="audioRestart" class="tbtn small">Restart audio</button>
+      <div class="tb-group">
+        <button id="playBtn" class="tbtn play" title="Play / Stop (Space)">▶</button>
+        <button id="recBtn" class="tbtn rec" title="Arm recording (R)">●</button>
+        <div class="scope-switch" id="scopeSwitch" title="What ▶ plays">
+          <button data-scope="song" title="▶ plays the whole song (or its loop)">Song</button>
+          <button data-scope="part" title="▶ loops only the open track's part">Part</button>
+        </div>
+        <span class="position" id="position">Bar 1 · 1</span>
       </div>
+
+      <div class="tb-group">
+        <button id="undoBtn" class="tbtn icon" title="Undo (Ctrl+Z)" disabled>↶</button>
+        <button id="redoBtn" class="tbtn icon" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
+      </div>
+
+      <div class="tb-group">
+        <label class="ctrl" title="Tempo in BPM (tempo changes: Automation → Song · Tempo)"><span>BPM</span><input id="bpm" type="number" min="40" max="240" value="120" /></label>
+        <label class="ctrl" title="Time signature of the whole song: 4/4, 3/4, 6/8, 7/8, 5/4…"><span>Time</span><input id="meter" type="text" value="4/4" maxlength="5" spellcheck="false" /></label>
+        <label class="ctrl" title="Swing: pushes every off-beat 16th late. 50 = straight, 58 = light groove, 66 = triplet shuffle, 75 = hard shuffle"><span>Swing</span><input id="swing" type="number" min="50" max="75" value="50" /></label>
+      </div>
+
+      <div class="tb-group">
+        <button id="midiBtn" class="tbtn icon" title="Connect a MIDI keyboard / pad controller: it plays (and records into) the open line or track">🎹</button>
+        <label class="ctrl slider" title="Monitor volume — only what you hear, not part of the mix or the export"><span>🔊</span><input id="volume" type="range" min="0" max="1" step="0.01" value="0.9" /></label>
+      </div>
+
+      <div class="tb-spacer"></div>
+
+      <input id="seqName" class="song-name" type="text" placeholder="Untitled song" maxlength="40" title="The song's name — Save keeps it under this name" />
+      <button id="saveBtn" class="tbtn save" title="Save (Ctrl+S)">Save</button>
+      <button id="fileBtn" class="tbtn" title="New song / templates, export, import MIDI, storage folder">File ▾</button>
+      <div class="ui-size" title="UI size — make everything bigger on a large monitor">
+        <button class="tbtn icon" data-ui="-" title="Smaller (Ctrl + −)">A−</button>
+        <span id="uiSizeVal">100%</span>
+        <button class="tbtn icon" data-ui="+" title="Bigger (Ctrl + +)">A+</button>
+      </div>
+      <button id="helpBtn" class="tbtn icon" title="Help: how it works + keyboard shortcuts (?)">?</button>
+    </header>
+
+    <!-- ===== The whole song at a glance (SongOverview) + notices ===== -->
+    <div class="songbar-row">
+      <div class="song-bar" id="songBar"></div>
       <div class="restore-bar hidden" id="restoreBar" role="status">
         <span id="restoreText"></span>
         <button id="restoreBtn" class="tbtn small save">Restore</button>
         <button id="restoreDiscard" class="tbtn small">Discard</button>
       </div>
-      <!-- The whole song at a glance: length, sections, playhead (built by SongOverview) -->
-      <div class="song-bar" id="songBar"></div>
-    </section>
-
-    <!-- Active track: its sound + its parts -->
-    <section class="partbar" id="partBar">
-      <div class="trackbar">
-        <span class="tb-name" id="tbName">Track</span>
-        <label class="mini-ctrl" title="The track's sound — notes and parts stay as they are">Sound
-          <select id="tbPreset"><!-- built by app.js --></select>
-        </label>
-        <span class="tb-spacer"></span>
-        <button id="tbRename" class="tbtn small">Rename track</button>
-        <button id="tbDelete" class="tbtn small danger">Delete track</button>
+      <div class="audio-warn hidden" id="audioWarn" role="alert">
+        <span id="audioWarnText"></span>
+        <button id="audioRestart" class="tbtn small">Restart audio</button>
       </div>
-      <div class="partrow">
-        <span class="pb-label" id="pbTrack">Parts</span>
-        <div class="pb-chips" id="pbChips"><!-- built by app.js --></div>
-        <div class="pb-actions">
-          <button id="pbNew" class="tbtn small" title="New empty part">+ New</button>
-          <button id="pbDup" class="tbtn small" title="Copy this part">Duplicate</button>
-          <button id="pbRename" class="tbtn small">Rename</button>
-          <button id="pbDelete" class="tbtn small danger">Delete</button>
+    </div>
+
+    <div class="shell" id="shell">
+      <!-- ===== Browser: sounds, parts library, saved songs ===== -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sb-tabs">
+          <button data-pane="sounds" class="active" title="Every sound: click to hear it, + to add a track">Sounds</button>
+          <button data-pane="parts" title="Your parts library: riffs and beats to reuse in any song">Parts</button>
+          <button data-pane="songs" title="Saved songs, and where they're stored">Songs</button>
+          <button class="sb-collapse" id="sidebarToggle" title="Hide the browser (B)">⟨</button>
+        </div>
+        <div class="sb-pane" data-pane="sounds" id="soundsPane"></div>
+        <div class="sb-pane hidden" data-pane="parts" id="partsPane"></div>
+        <div class="sb-pane hidden" data-pane="songs" id="songsPane">
+          <div class="pane-head">
+            <span class="store-note" id="storeNote"></span>
+            <button id="folderBtn" class="tbtn small" title="Where songs, the parts library, your sounds, samples and the autosave are kept">📁 Storage folder…</button>
+          </div>
+          <ul class="lib-list" id="libList"></ul>
+        </div>
+      </aside>
+      <div class="splitter v" id="sidebarSplit" title="Drag to resize the browser"></div>
+
+      <!-- ===== Workspace: view tabs, the editor, the dock ===== -->
+      <main class="workspace" id="stage">
+        <nav class="viewbar">
+          <button class="tbtn icon sb-reveal hidden" id="sidebarReveal" title="Show the browser (B)">⟩</button>
+          <div class="view-tabs" id="trackTabs"><!-- one tab per track, built by app.js --></div>
+          <button class="inst view-tab hidden" id="linesTab" title="All instrument lines on one timeline">✎ Lines</button>
+          <button class="inst add" id="addTrackBtn" title="Add an instrument track — opens the sound browser">+ Add track</button>
+          <span class="vb-spacer"></span>
+          <button class="inst view-tab" id="songTab" title="Arrange parts on the timeline">♫ Song</button>
+          <button class="inst view-tab" id="mixerTab" title="Levels, pan and effects for every track">🎚 Mixer</button>
+        </nav>
+
+        <!-- Active track (Patterns): its sound + its parts -->
+        <section class="partbar" id="partBar">
+          <span class="tb-name" id="tbName">Track</span>
+          <select id="tbPreset" class="tb-preset" title="The track's sound — notes and parts stay as they are"></select>
           <span class="pb-sep"></span>
-          <button id="pbToLib" class="tbtn small" title="Keep this part in your parts library — reuse it in any song">⤓ To library</button>
-          <button id="pbFromLib" class="tbtn small" title="Add a part from your library to this track (as a new part)">Library ▾</button>
-          <button id="pbMidiIn" class="tbtn small" title="Import a MIDI file: one track → a new part here; several → new tracks on the Song timeline">MIDI in</button>
-          <button id="pbMidiOut" class="tbtn small" title="Save this part as a MIDI file">MIDI out</button>
+          <span class="pb-label">Parts</span>
+          <div class="pb-chips" id="pbChips"></div>
+          <div class="pb-actions">
+            <button id="pbNew" class="tbtn small" title="New empty part">+ New</button>
+            <button id="pbDup" class="tbtn small" title="Copy this part">Duplicate</button>
+            <button id="pbMore" class="tbtn small" title="Rename / delete / clear the part, parts library, MIDI files, rename / delete the track">More ▾</button>
+          </div>
+        </section>
+
+        <div class="editor" id="editor">
+          <div id="views"><!-- one .inst-view per track, built by app.js --></div>
+          <div id="songView" class="hidden"></div>
+          <div id="linesView" class="hidden"></div>
+          <div id="mixerView" class="hidden"></div>
         </div>
-      </div>
-    </section>
 
-    <!-- Track editors (one visible at a time; all tracks play together) -->
-    <div id="views"><!-- one .inst-view per track, built by app.js --></div>
+        <div class="splitter h" id="dockSplit" title="Drag to resize the panel · double-click to fold / unfold it"></div>
+        <section class="dock" id="dock">
+          <div class="dock-tabs">
+            <button data-dock="sound" class="active" title="The selected track's sound (synth, amp, kit…)">Sound</button>
+            <button data-dock="fx" title="The selected track's (or bus') mixer effects: EQ, compressor, sends…">Effects</button>
+            <span class="dock-title" id="dockTitle"></span>
+            <button class="tbtn icon dock-fold" id="dockFold" title="Fold / unfold the panel (P)">▾</button>
+          </div>
+          <div class="dock-body">
+            <div class="dock-pane" data-dock="sound" id="dockSound"></div>
+            <div class="dock-pane hidden" data-dock="fx" id="dockFx"></div>
+          </div>
+        </section>
+      </main>
+    </div>
 
-    <!-- Song timeline -->
-    <div id="songView" class="hidden"><!-- built by SongView --></div>
+    <footer class="statusbar">
+      <span class="hint" id="statusHint"></span>
+      <span class="sb-keys">Space play · R record · Ctrl+Z / Y undo · right-click for options · ? help</span>
+    </footer>
+  </div>
 
-    <!-- Lines project: every instrument as one line -->
-    <div id="linesView" class="hidden"><!-- built by LinesView --></div>
-
-    <!-- Mixer -->
-    <div id="mixerView" class="hidden"><!-- built by MixerView --></div>
-
-    <!-- Saved projects -->
-    <section class="library">
-      <div class="lib-head">
-        <h2>Saved Projects</h2>
-        <div class="save-row">
-          <input id="seqName" type="text" placeholder="Name this song…" maxlength="40" />
-          <button id="saveBtn" class="tbtn save">💾 Save</button>
-          <select id="exportFmt" class="export-fmt" title="What to export">
-            <option value="wav16">WAV 16-bit (release)</option>
-            <option value="wav24">WAV 24-bit (mastering)</option>
-            <option value="mp3">MP3 320 kbps (sharing)</option>
-            <option value="stems">Stems — one WAV per track</option>
-            <option value="midi">MIDI file (.mid) — the notes</option>
-          </select>
-          <button id="exportBtn" class="tbtn" title="Render the whole song (with the mix and effects) to WAV">⬇ Export</button>
-        </div>
-      </div>
-      <div class="store-row">
-        <p class="store-note" id="storeNote"><!-- set by app.js --></p>
-        <button id="folderBtn" class="tbtn small" title="Where songs, the parts library, your sounds, samples and the autosave are kept">📁 Storage folder…</button>
-      </div>
-      <ul class="lib-list" id="libList"><!-- built by app.js --></ul>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <span>Vanilla Web Audio · no install · works offline</span>
-    <span class="kbd-help">Keys: <b>Space</b> play · <b>R</b> record · <b>Ctrl+Z</b> / <b>Ctrl+Y</b> undo / redo · pad keys shown on each pad</span>
-  </footer>
-
+  <script src="js/ui.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/timing.js"></script>
   <script src="js/loudness.js"></script>
@@ -163,6 +165,7 @@
   <script src="js/arrange.js"></script>
   <script src="js/player.js"></script>
   <script src="js/export.js"></script>
+  <script src="js/graphs.js"></script>
   <script src="js/param-panel.js"></script>
   <script src="js/velocity-lane.js"></script>
   <script src="js/length-ruler.js"></script>
@@ -177,6 +180,8 @@
   <script src="js/midi-file.js"></script>
   <script src="js/parts-library.js"></script>
   <script src="js/song-overview.js"></script>
+  <script src="js/templates.js"></script>
+  <script src="js/browser.js"></script>
   <script src="js/history.js"></script>
   <script src="js/midi.js"></script>
   <script src="js/recorder.js"></script>

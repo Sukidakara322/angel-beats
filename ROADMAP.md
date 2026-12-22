@@ -13,10 +13,25 @@ What decides "production quality", in order of impact:
 
 Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-22
 
-**Stages 1–6 are built.** Known limits: one time signature per song; the Patterns piano roll
+**Stages 1–7 are built.** Known limits: one time signature per song; the Patterns piano roll
 edits on a 1/16 grid (Lines has triplets / 1/32); recorded takes are placed linearly (a take recorded
 across a loop wrap just runs on past the loop end); a part is at most 32 bars (a longer MIDI file
 imported into a part is cut there — import it in Lines mode instead).
+
+## Stage 7 — A comfortable workspace (2026-12-22)
+The app is laid out like a DAW and always fills the window — nothing to scroll to find Play,
+Save or the editor.
+
+| | Item | Notes |
+|---|---|---|
+| ✅ | **Full-window layout** | Top bar (transport, BPM / time / swing, song name + Save, File ▾, UI size, help) · song bar · **browser** on the left (Sounds / Parts / Songs, drag to resize, Ctrl+B hides it) · the editor · the **bottom panel** with the selected track's **Sound** and **Effects** (drag its top edge, Ctrl+P folds it) · status bar |
+| ✅ | **UI size for big screens** | A− / A+ (or Ctrl + = / −, Ctrl+0 = automatic): 80–175 %. Automatic picks 110 % from 1900 px, 120 % from 2400 px (a 27" 1440p monitor), 135 % from 3200 px. Every canvas editor stays sharp and clicks land exactly (measured at 135 %) |
+| ✅ | **What ▶ plays** | Song / Part switch next to ▶: on a track tab it loops the part or plays the whole song; Song / Mixer / Lines always play the song |
+| ✅ | **Less clutter** | Rarely used actions moved into More ▾ / File ▾ menus; hint texts hidden (File ▾ → Show hints); the Lines selection bar appears only while notes are selected; compact pads and keyboard |
+| ✅ | **Right-click menus** | Track tabs and part chips, Lines line names, selections (copy / cut / duplicate / transpose / technique / to library / delete) and empty space (paste here, add marker…), markers on the ruler. Right-click a single note still deletes it |
+| ✅ | **Tabs + pictures in the panels** | Synth: Sound · Filter · Envelopes · Modulation, with a draggable filter curve and envelopes. Drums: Kit & snare · Cymbals · Toms & more. Effects: EQ (a draggable curve for every band; mouse wheel = width) · Dynamics (live gain-reduction meter) · Sends & routing |
+| ✅ | **Sound browser** | Search, categories, ★ favourites, recently used; click = hear it, + = new track / line, ⇄ = give the selected track that sound; imports (samples, kit folders, IRs) |
+| ✅ | **Friendlier feedback** | In-page dialogs instead of browser pop-ups; deleting a track / line / part or clearing notes happens at once with **Undo** in a message; File ▾ → New song from a **template** (Metal, Grunge, Synth-pop, Trap, or empty) |
 
 ## Stage 6 — Synth-only songs at release quality, song length, your own storage folder (2026-12-22)
 Goal: fully synthesized songs that sound like Spotify releases, plus a clear song timeline and

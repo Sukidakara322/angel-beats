@@ -8,6 +8,9 @@
  *   { group, id, label, type: "select", options: [[value, label], …] }     (buttons)
  *   { group, id, label, type: "dropdown", options: [[value, label], …] }   (a <select>, for long lists)
  *   range units: "%" | "dB" | "ms" | "Hz" | "s" | "ct" | "st" | "oct" | "x" | "note"
+ *   { group, tab?, type: "graph", kind: "adsr" | "filter" | "eq", ids, label }   a draggable graph (js/graphs.js)
+ *   { group, tab?, type: "meter", label, read: () => dB }                    a live bar
+ *   Items with `tab` are split into tab pages ("Oscillators", "Filter"…).
  *   Options: fold (key → foldable header, remembered), folded (first state), compact,
  *   actions: [{ label, title, onClick }] extra header buttons.
  *
@@ -101,23 +104,78 @@ SoundPad.ParamPanel = class ParamPanel {
     this.host.appendChild(head);
     if (folded) return;
 
+    // Tabs: items with `tab` are split into pages (the chosen page is remembered per set of tabs).
+    const tabs = [...new Set(schema.filter((i) => i.tab).map((i) => i.tab))];
+    let shown = schema;
+    if (tabs.length > 1) {
+      const key = tabs.join("|");
+      let cur = ParamPanel.tabs.get(key);
+      if (!tabs.includes(cur)) cur = tabs[0];
+      const bar = document.createElement("div");
+      bar.className = "pp-tabs";
+      tabs.forEach((t) => {
+        const b = document.createElement("button");
+        b.textContent = t;
+        b.classList.toggle("on", t === cur);
+        b.addEventListener("click", () => { ParamPanel.tabs.set(key, t); this.render(); });
+        bar.appendChild(b);
+      });
+      this.host.appendChild(bar);
+      shown = schema.filter((i) => !i.tab || i.tab === cur);
+    }
+
     const body = document.createElement("div");
     body.className = "pp-body";
     const groups = new Map();
-    schema.forEach((item) => {
+    this._graphs = [];
+    this._pending = [];
+    this._graphCanvases = [];
+    shown.forEach((item) => {
       if (!groups.has(item.group)) {
         const g = document.createElement("div");
         g.className = "pp-group";
-        g.innerHTML = `<h4>${item.group}</h4>`;
+        g.innerHTML = `<h4></h4>`;
+        g.querySelector("h4").textContent = item.group;
         groups.set(item.group, g);
         body.appendChild(g);
       }
       groups.get(item.group).appendChild(this._control(item, vals[item.id]));
     });
     this.host.appendChild(body);
+    this._graphs = this._pending.map(([canvas, item]) => SoundPad.Graphs.create(canvas, item, {
+      get: (id) => (id === null ? this.values() : this.values()[id]),
+      set: (id, v, commit) => {
+        this.onChange(id, v, commit);
+        if (!commit) this._redraw(canvas);
+      },
+    }));
+    this._pending = [];
+  }
+
+  /** Redraw every graph (a slider moved) — except `skip` (the graph being dragged redraws itself). */
+  _redraw(skip = null) {
+    (this._graphs || []).forEach((g, i) => { if (!skip || this._graphCanvases[i] !== skip) g.draw(); });
   }
 
   _control(item, value) {
+    if (item.type === "graph") {
+      const c = document.createElement("canvas");
+      c.className = "pp-graph" + (item.tall ? " tall" : "");
+      this._pending.push([c, item]);
+      this._graphCanvases.push(c);
+      return c;
+    }
+    if (item.type === "meter") {
+      const row = document.createElement("div");
+      row.className = "pp-meter";
+      row.innerHTML = `<span class="pp-label"></span><canvas></canvas><span class="pp-value"></span>`;
+      row.querySelector(".pp-label").textContent = item.label;
+      const c = row.querySelector("canvas");
+      c._val = row.querySelector(".pp-value");
+      this._pending.push([c, { ...item, kind: "meter" }]);
+      this._graphCanvases.push(c);
+      return row;
+    }
     const row = document.createElement("div");
     row.className = "pp-row pp-" + item.type;
     row.dataset.param = item.id;
@@ -170,6 +228,7 @@ SoundPad.ParamPanel = class ParamPanel {
         const v = read();
         out.textContent = this._fmt(item, v);
         this.onChange(item.id, v, false);
+        this._redraw();
       });
       input.addEventListener("change", () => this.onChange(item.id, read(), true));
       input.addEventListener("dblclick", () => {         // double-click = the preset's value
@@ -197,3 +256,5 @@ SoundPad.ParamPanel.fromLog = (item, pos) => {
   const digits = Math.max(0, 2 - Math.floor(Math.log10(v)));       // ~3 significant figures
   return +v.toFixed(Math.min(4, digits));
 };
+/** The open tab of tabbed panels, per set of tabs. */
+SoundPad.ParamPanel.tabs = new Map();

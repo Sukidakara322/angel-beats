@@ -172,7 +172,7 @@ SoundPad.PianoRollView = class PianoRollView {
   _resize() {
     const w = this.scrollEl.clientWidth;
     if (!w) return; // hidden tab
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = SoundPad.UI.dpr();
     const h = this.ROWS * this.ROW_H;
     this.W = w;
     this.dpr = dpr;
@@ -328,8 +328,7 @@ SoundPad.PianoRollView = class PianoRollView {
   // --- Mouse editing -------------------------------------------------
 
   _hit(e) {
-    const r = this.canvas.getBoundingClientRect();
-    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const { x, y } = SoundPad.UI.pt(e, this.canvas);
     const raw = Math.floor((x - this.LABEL_W + this.scrollX) / this.colW);
     const step = Math.min(this.STEPS - 1, Math.max(0, raw));
     const midi = Math.min(this.HIGH, Math.max(this.LOW, this.HIGH - Math.floor(y / this.ROW_H)));

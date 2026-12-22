@@ -117,7 +117,7 @@ SoundPad.SongOverview = class SongOverview {
   _xOf(step, w) { return (step / this.total) * w; }
 
   _draw() {
-    const c = this.cv, dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    const c = this.cv, dpr = SoundPad.UI.dpr(), w = c.clientWidth, h = c.clientHeight;
     if (!w || !h || !this.total) return;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     const g = c.getContext("2d");
@@ -168,8 +168,8 @@ SoundPad.SongOverview = class SongOverview {
   }
 
   _stepAt(e) {
-    const r = this.cv.getBoundingClientRect();
-    return ((e.clientX - r.left) / r.width) * this.total;
+    const p = SoundPad.UI.pt(e, this.cv);
+    return (p.x / p.w) * this.total;
   }
 
   _hover(e) {

@@ -42,7 +42,7 @@ SoundPad.AutomationLane = class AutomationLane {
 
   resize(width) {
     if (!width) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = SoundPad.UI.dpr();
     this.W = width;
     this.dpr = dpr;
     this.canvas.style.width = width + "px";
@@ -141,8 +141,8 @@ SoundPad.AutomationLane = class AutomationLane {
   }
 
   _pos(e) {
-    const r = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    const p = SoundPad.UI.pt(e, this.canvas);
+    return { x: p.x, y: p.y };
   }
 
   _hitPoint(x, y) {
