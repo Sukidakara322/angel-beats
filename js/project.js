@@ -43,8 +43,8 @@ SoundPad.Project = {
 
   /**
    * A track's mixer effects. Every value at its default = no effect.
-   *   lowCut Hz (20 = off) · eqLow/eqMid/eqHigh dB · eqMidFreq Hz
-   *   comp 0…1 · chorus 0…1 · reverb/delay = send amounts 0…1
+   *   EQ / compressor / de-esser / width: see the comments in the object
+   *   chorus 0…1 · reverb/delay = send amounts 0…1
    *   duckSource = track id that ducks this one ("" = off; a drum track ducks on kicks only)
    *   duck 0…1 = how deep · duckRelease ms = how fast it comes back
    *   Performance (applied when notes are played, see js/perform.js):
@@ -53,18 +53,45 @@ SoundPad.Project = {
    *   drive 0…1 = saturation (tape-like warmth / grit) before the EQ
    */
   TRACK_FX_DEFAULTS: {
-    lowCut: 20, eqLow: 0, eqMid: 0, eqMidFreq: 1000, eqHigh: 0,
-    comp: 0, chorus: 0, reverb: 0, delay: 0,
+    // Parametric EQ: low cut / high cut (Hz) · low + high shelves (dB, Hz) · two bell bands (dB, Hz, Q)
+    lowCut: 20, highCut: 20000,
+    eqLow: 0, eqLowFreq: 120, eqHigh: 0, eqHighFreq: 6000,
+    eqMid: 0, eqMidFreq: 1000, eqMidQ: 0.9, eqMid2: 0, eqMid2Freq: 3000, eqMid2Q: 1.2,
+    // Compressor: threshold dB (0 = off) · ratio · attack / release ms · make-up dB
+    compThresh: 0, compRatio: 4, compAttack: 5, compRelease: 200, compMakeup: 0,
+    chorus: 0, reverb: 0, delay: 0,
     duckSource: "", duck: 0.6, duckRelease: 180,
     humTime: 0, humVel: 0, double: 0, drive: 0,
     // gate dB (−80 = off) · tAttack / tSustain −1…1 = transient shaper (js/dynamics-worklet.js)
     gate: -80, tAttack: 0, tSustain: 0,
+    // de-esser: amount 0…1 (0 = off) on the band above deEssFreq · width: stereo 0 (mono) … 1 … 2 (wider)
+    deEss: 0, deEssFreq: 6500, width: 1,
+  },
+
+  /**
+   * A saved fx object → a complete, current one. Songs from before the full
+   * compressor had one "comp" knob (0…1): it becomes the same threshold /
+   * ratio / make-up on the new controls, so they sound as they did.
+   */
+  cleanFx(fx) {
+    const src = fx && typeof fx === "object" ? fx : {};
+    const out = { ...this.TRACK_FX_DEFAULTS, ...src };
+    if (src.comp > 0 && src.compThresh === undefined) {
+      const c = Math.min(1, src.comp);
+      out.compThresh = Math.round(-30 * c * 10) / 10;
+      out.compRatio = Math.round((1 + 7 * c) * 10) / 10;
+      out.compMakeup = Math.round(6 * c * 10) / 10;
+    }
+    delete out.comp;
+    return out;
   },
 
   /** Shared buses + master. Returns/master are linear gains; reverbSize in seconds. */
   MIX_DEFAULTS: {
     master: 1,
+    // reverbIr: "" = synthetic room, "algo:hall" / "algo:plate" / "algo:room" = algorithmic, else an IR file
     reverbReturn: 0.8, reverbSize: 2.2, reverbIr: "",
+    reverbDamp: 0.35, reverbPre: 12, reverbLowCut: 20, reverbHighCut: 20000,
     delayReturn: 0.7, delayTime: "1/8d", delayFeedback: 0.35,
     // Master section: glue = bus compressor 0…1, loudness = dB pushed into the limiter (0…12)
     glue: 0, loudness: 0, multiband: 0,
@@ -256,7 +283,7 @@ SoundPad.Project = {
       pan: b.pan ?? 0,
       mute: !!b.mute,
       solo: false,
-      fx: { ...this.TRACK_FX_DEFAULTS, ...(b.fx && typeof b.fx === "object" ? b.fx : {}), duckSource: "", double: 0, humTime: 0, humVel: 0 },
+      fx: { ...this.cleanFx(b.fx), duckSource: "", double: 0, humTime: 0, humVel: 0 },
     }));
     const busIds = new Set(p.buses.map((b) => b.id));
     p.tracks.forEach((t) => { t.bus = busIds.has(t.bus) ? t.bus : ""; });
@@ -627,7 +654,7 @@ SoundPad.Project = {
       t.pan = t.pan ?? 0;
       t.mute = !!t.mute;
       t.solo = !!t.solo;
-      t.fx = { ...this.TRACK_FX_DEFAULTS, ...(t.fx && typeof t.fx === "object" ? t.fx : {}) };
+      t.fx = this.cleanFx(t.fx);
       if (t.type === "audio") t.audio = this.cleanAudio(t.audio);
       else delete t.audio;
     });

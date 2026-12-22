@@ -15,7 +15,9 @@
  *     create(engine, channel, presetId, paramOverrides),
  *     editorOptions?(track) → options passed to the editor (e.g. piano-roll range),
  *     params?: [schema]           → the track gets a "Sound controls" panel,
- *     effectiveParams?(track)     → preset values + the track's tweaks }
+ *     paramsFor?(track)           → the schema when it depends on the sound (wins over params),
+ *     effectiveParams?(track)     → preset values + the track's tweaks,
+ *     panel?: { compact, collapsed } → how the panel starts out }
  *
  * Optional instrument extras: setParams(overrides), triggerChord(notes, time),
  * liveDur (how long a note rings when played from the keyboard),
@@ -43,6 +45,16 @@ SoundPad.Instruments = {
     const def = this.types[type];
     if (!def) throw new Error(`Unknown instrument type "${type}"`);
     return def;
+  },
+
+  /**
+   * A track's sound controls: the entry's `paramsFor(track)` (controls that depend on
+   * the sound, e.g. a synth's engine) or its fixed `params` — [] if it has none.
+   */
+  paramsOf(track) {
+    const def = this.types[track && track.type];
+    if (!def) return [];
+    return def.paramsFor ? def.paramsFor(track) : def.params || [];
   },
 
   /** A preset's entry ({ id, name, category, … }) for a track. */

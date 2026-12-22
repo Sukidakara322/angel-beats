@@ -65,14 +65,15 @@ SoundPad.Automation = {
   instrumentSpec(track, param) {
     if (!track || !param.startsWith("p.")) return null;
     const def = SoundPad.Instruments.types[track.type];
-    const item = def && def.params && def.params.find((s) => s.id === param.slice(2) && s.type === "range");
+    const item = def && SoundPad.Instruments.paramsOf(track).find((s) => s.id === param.slice(2) && s.type === "range");
     if (!item) return null;
-    const val = (v) => item.min + v * (item.max - item.min);
-    const round = (x) => Math.round(x / item.step) * item.step;
+    const log = item.scale === "log";
+    const val = (v) => (log ? SoundPad.ParamPanel.fromLog(item, v * 1000) : item.min + v * (item.max - item.min));
+    const round = (x) => (log ? x : Math.round(x / item.step) * item.step);
     const cur = def.effectiveParams ? def.effectiveParams(track)[item.id] : item.min;
     return {
-      label: item.label, instrument: true, id: item.id,
-      def: (cur - item.min) / (item.max - item.min || 1),
+      label: this.instrumentLabel(item), instrument: true, id: item.id,
+      def: log ? SoundPad.ParamPanel.toLog(item, cur) / 1000 : (cur - item.min) / (item.max - item.min || 1),
       map: (v) => round(val(v)),
       fmt: (v) => SoundPad.ParamPanel.prototype._fmt(item, +round(val(v)).toFixed(4)),
     };
@@ -80,8 +81,12 @@ SoundPad.Automation = {
 
   /** The automatable sound controls of a track: [["p.drive", "Drive"], …]. */
   instrumentParams(track) {
-    const def = track && SoundPad.Instruments.types[track.type];
-    return def && def.params ? def.params.filter((s) => s.type === "range").map((s) => [`p.${s.id}`, s.label]) : [];
+    return SoundPad.Instruments.paramsOf(track).filter((s) => s.type === "range").map((s) => [`p.${s.id}`, this.instrumentLabel(s)]);
+  },
+
+  /** A control's lane name: with its group ("Kick · Tune", "Filter · Cutoff") where labels repeat. */
+  instrumentLabel(item) {
+    return item.group && !/^(Amp|Sample|Shape|Guitar|Bass|Playing|Kit)$/.test(item.group) ? `${item.group} · ${item.label}` : item.label;
   },
 
   _hz(f) {

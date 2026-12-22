@@ -60,8 +60,10 @@ SoundPad.LinesView = class LinesView {
    * @param {function} o.onAddLine()  open the "add line" menu
    * @param {function} o.onDeleteLine(id)
    */
-  constructor({ root, project, tracks, engine, player, preview, onAddLine, onDeleteLine, onConvert }) {
+  constructor({ root, project, tracks, engine, player, preview, onAddLine, onDeleteLine, onConvert, onPresetSaved, onImportMidi }) {
     this.onConvert = onConvert || (() => {});
+    this.onImportMidi = onImportMidi || (() => {});
+    this.onPresetSaved = onPresetSaved || (() => {});
     this.root = root;
     this.project = project;
     this.tracks = tracks;
@@ -161,6 +163,8 @@ SoundPad.LinesView = class LinesView {
               <button class="tbtn small" data-act="insBars" title="Insert empty bars (everything after them moves right)">+ Bars</button>
               <button class="tbtn small" data-act="delBars" title="Delete bars (everything after them moves left)">− Bars</button>
               <button class="tbtn small" data-act="toPatterns" title="Make a Patterns project from this song: each section of each line becomes a part, repeats share one part">→ Patterns</button>
+              <button class="tbtn small" data-act="midiIn" title="Import a MIDI file: every track in it becomes a new line (channel 10 = drums)">MIDI in</button>
+              <button class="tbtn small" data-act="midiOut" title="Save the whole song's notes as a MIDI file (one track per line)">MIDI out</button>
             </div>
             <div class="loop-ctrl" title="Loop a part of the song: playback repeats from → to. Drag on the ruler to draw it, its edges to resize, its middle to move it.">
               <button class="tbtn small loop-toggle" data-act="loop" title="Loop on / off (L) — the region is kept while off">⟲ Loop</button>
@@ -183,6 +187,8 @@ SoundPad.LinesView = class LinesView {
             <button class="tbtn small" data-act="paste" title="Paste right after the selection / the last paste (Ctrl + V) — press again to keep going">Paste</button>
             <button class="tbtn small" data-act="dup" title="Copy + paste right after it, in one go (Ctrl + D)">Duplicate</button>
             <button class="tbtn small danger" data-act="del" title="Delete the selected notes (Delete)">Delete</button>
+            <button class="tbtn small" data-act="toLib" title="Keep the selected notes (or the whole line) in your parts library — reuse them in any song">⤓ To library</button>
+            <button class="tbtn small" data-act="fromLib" title="Paste a part from your library into the selected line (after the selection, at the loop start, or where the view starts)">Library ▾</button>
           </div>
           <div class="ln-eb-btns ln-art" data-role="artBtns" title="Playing techniques for the selected notes (guitar, bass, sampler)"></div>
           <span class="ln-clip-info" data-role="clipInfo"></span>
@@ -334,6 +340,14 @@ SoundPad.LinesView = class LinesView {
     act("insBars", () => this._insertBars());
     act("delBars", () => this._deleteBars());
     act("toPatterns", () => this.onConvert());
+    act("midiIn", () => this.onImportMidi());
+    act("midiOut", () => {
+      if (!this.L.end(this.project)) { this.selInfoEl.textContent = "Nothing to export yet — write some notes first"; return; }
+      const data = SoundPad.MidiFile.fromProject(this.project);
+      SoundPad.Export.download(new Blob([data], { type: "audio/midi" }), `${(this.project.name || "Sound Pad song").replace(/[\\/:*?"<>|]+/g, "_")}.mid`);
+    });
+    act("toLib", () => this.saveToLibrary());
+    act("fromLib", (e) => this.insertFromLibrary(e.currentTarget));
     // Loop: on/off + typed start / end.
     this.loopBtn = this.root.querySelector('[data-act="loop"]');
     this.loopBtn.addEventListener("click", () => this.toggleLoop());
@@ -747,20 +761,27 @@ SoundPad.LinesView = class LinesView {
     const def = SoundPad.Instruments.get(track.type);
     const host = document.createElement("div");
     this.detailEl.appendChild(host);
-    if (!def.params) {
+    if (!def.params && !def.paramsFor) {
       host.className = "param-panel mx-note";
       host.innerHTML = `<div class="pp-head"><h3></h3></div>
-        <p>A drum kit has no sound controls — pick another kit in the line's sound menu.
-        EQ, compressor, reverb, delay and sidechain for every line are in the Mixer tab.</p>`;
+        <p>This line has no sound controls. EQ, compressor, reverb, delay and sidechain for every line are in the Mixer tab.</p>`;
       host.querySelector("h3").textContent = `Sound — ${track.name}`;
       return;
     }
     const panel = new SoundPad.ParamPanel(host, {
+      ...SoundPad.ParamPanel.optionsFor(def, track.type),
       title: `Sound controls — ${track.name}`,
-      schema: def.params,
+      schema: () => SoundPad.Instruments.paramsOf(track),
       values: () => def.effectiveParams(track),
       edited: () => Object.keys(track.params).length > 0,
       texts: { edited: "edited — saved with this line" },
+      actions: def.panelActions ? def.panelActions(track, (id) => this.onPresetSaved(track.id, id)) : [],
+      onDefault: (id) => {
+        const { [id]: _, ...rest } = track.params;
+        track.params = rest;
+        rt.instrument.setParams(track.params);
+        panel.render();
+      },
       onChange: (id, value, commit) => {
         this.P.setTrackParam(this.project, track.id, id, value);
         rt.instrument.setParams(track.params);
@@ -1498,6 +1519,50 @@ SoundPad.LinesView = class LinesView {
     const x0 = this._x(at), x1 = this._x(at + cb.span);
     if (x1 > this.W || x0 < this.LABEL_W) this._scrollTo(Math.max(0, at * this.pps - 40));
     this._edited(row, true);
+  }
+
+  /** Keep the selected notes — or the whole selected line — in the parts library. */
+  async saveToLibrary() {
+    let notes = this._selNotes(), row = this._rowOf(this.sel.trackId), region = this._selRegion();
+    if (!notes.length) {
+      row = this.selectedRow;
+      if (!row || row.audio || !row.rt.track.notes.length) { this.selInfoEl.textContent = "Select some notes (or a line with notes) to keep them in the library"; return; }
+      notes = row.rt.track.notes;
+      region = { start: 0, end: this.L._ceilBar(Math.max(...notes.map((n) => n.step + n.len))) };
+    }
+    const name = prompt("Name it in your parts library", row.rt.track.name);
+    if (name === null) return;
+    try {
+      const t = row.rt.track;
+      const rec = await SoundPad.PartsLibrary.save({
+        name, drums: row.drums, type: t.type, preset: t.preset, notes, from: region.start,
+        length: region.end - region.start, bpm: this.project.bpm,
+      });
+      this.selInfoEl.textContent = `"${rec.name}" is in your parts library (${notes.length} notes) — Library ▾ pastes it into any ${row.drums ? "drum " : ""}line`;
+    } catch (err) {
+      this.selInfoEl.textContent = `Saving to the library failed: ${err.message || err}`;
+    }
+  }
+
+  /** Library ▾: pick a part → it's pasted into the selected line (like Ctrl + V; it becomes the selection). */
+  insertFromLibrary(anchor) {
+    const row = this.selectedRow;
+    if (!row || row.audio) { this.selInfoEl.textContent = "Select a line first (click its name)"; return; }
+    SoundPad.PartsLibrary.menu(anchor, { drums: row.drums }, (lib) => {
+      const id = row.rt.track.id;
+      const selHere = this.sel.trackId === id && this._selNotes().length;
+      const lp = this.project.loop;
+      const at = selHere ? this._selRegion().end
+        : lp && lp.on ? lp.start
+        : Math.floor(this.scrollX / this.pps / SoundPad.Meter.bar) * SoundPad.Meter.bar;
+      this.clipboard = {
+        drums: row.drums, from: `library: ${lib.name}`, start: at, span: lib.length,
+        notes: lib.notes.map((n) => ({ d: n.step, key: n.key, len: n.len, vel: n.vel ?? SoundPad.DEFAULT_VEL, ...(n.art ? { art: { ...n.art } } : {}) })),
+        next: { [id]: at },
+      };
+      this.clearSelection();
+      this.paste();
+    });
   }
 
   /** Ctrl + D: copy + paste right after, in one go. */

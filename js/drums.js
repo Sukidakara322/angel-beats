@@ -7,7 +7,8 @@
  * Kits are data: every kit has the same 12 pads (so patterns carry over
  * when you switch kits) and only overrides the voice settings it wants
  * to change from the default "Hard" kit, plus an optional tone stage
- * on the whole kit (low-pass / bit-crush for Lo-Fi, …).
+ * on the whole kit (low-pass / bit-crush for Lo-Fi, …). `gain` levels the
+ * kits (measured: a standard rock beat hits −16 LUFS on every synth kit).
  * ------------------------------------------------------------------ */
 window.SoundPad = window.SoundPad || {};
 
@@ -25,9 +26,9 @@ SoundPad.DRUM_DEFAULTS = {
 };
 
 SoundPad.DRUM_KITS = [
-  { id: "hard", name: "Hard Kit", category: "Drums", voices: {} },
+  { id: "hard", name: "Hard Kit", category: "Drums", gain: 0.95, voices: {} },
   {
-    id: "909", name: "909 Kit", category: "Drums",
+    id: "909", name: "909 Kit", category: "Drums", gain: 1.07,
     voices: {
       kick:  { start: 230, end: 52, sweep: 0.05, decay: 0.35, drive: 10, click: 0.8, clickFreq: 2400, clickDecay: 0.012 },
       snare: { tones: [190, 345], toneDecay: 0.1, hp: 2600, bp: 5200, noise: 1.2, noiseDecay: 0.17 },
@@ -38,7 +39,7 @@ SoundPad.DRUM_KITS = [
     },
   },
   {
-    id: "trap", name: "Trap Kit", category: "Drums",
+    id: "trap", name: "Trap Kit", category: "Drums", gain: 0.79,
     voices: {
       kick:  { start: 120, end: 42, sweep: 0.06, decay: 1.1, level: 1.3, drive: 4, click: 0.35, clickFreq: 1200 },
       snare: { tones: [210, 400], toneLevels: [0.55, 0.3], toneDecay: 0.09, hp: 2400, bp: 6000, bpQ: 0.8, noise: 1.0, noiseDecay: 0.14 },
@@ -48,7 +49,7 @@ SoundPad.DRUM_KITS = [
     },
   },
   {
-    id: "lofi", name: "Lo-Fi Kit", category: "Drums",
+    id: "lofi", name: "Lo-Fi Kit", category: "Drums", gain: 1.2,
     tone: { lowpass: 5200, crush: 5 },
     voices: {
       kick:  { start: 120, end: 48, sweep: 0.08, decay: 0.42, drive: 2, click: 0.25 },
@@ -94,6 +95,7 @@ SoundPad.drumPadFor = (name) => {
   return null;
 };
 
+
 /** Add every kit found in samples/drums to the kit list (called after each sample scan). */
 SoundPad.registerSampleKits = () => {
   const kits = SoundPad.DRUM_KITS;
@@ -101,60 +103,118 @@ SoundPad.registerSampleKits = () => {
   SoundPad.Samples.drumKits(SoundPad.drumPadFor).forEach(({ name, pads }) => {
     kits.push({ id: "smp:" + name, name: `${name} (sampled)`, category: "Drums", voices: {}, samples: pads });
   });
+  SoundPad.refreshDrumLayerOptions();
 };
 
+/** Display names of the pads (same order as DRUM_PADS). */
+SoundPad.DRUM_NAMES = {
+  kick: "Kick", snare: "Snare", clap: "Clap", hat: "Closed Hat", open: "Open Hat", ltom: "Low Tom",
+  mtom: "Mid Tom", htom: "High Tom", rim: "Rimshot", cow: "Cowbell", ride: "Ride", crash: "Crash",
+};
+
+/**
+ * Sound controls of a drum track: the kit's layer, then per pad tune / decay / level.
+ * Ids: "layer", "layerLevel", "<pad>Tune" (semitones), "<pad>Decay" (×), "<pad>Level" (dB).
+ */
+SoundPad.DRUM_PARAMS = [
+  // Options = "None" + every kit (filled in by SoundPad.refreshDrumLayerOptions).
+  { group: "Kit", id: "layer", label: "Layer kit", type: "dropdown", options: [["", "None"]] },
+  { group: "Kit", id: "layerLevel", label: "Layer level", type: "range", min: -24, max: 6, step: 0.5, unit: "dB" },
+  ...SoundPad.DRUM_PADS.flatMap((pad) => [
+    { group: SoundPad.DRUM_NAMES[pad], id: pad + "Tune", label: "Tune", type: "range", min: -12, max: 12, step: 0.5, unit: "st" },
+    { group: SoundPad.DRUM_NAMES[pad], id: pad + "Decay", label: "Decay", type: "range", min: 0.25, max: 2, step: 0.05, unit: "%" },
+    { group: SoundPad.DRUM_NAMES[pad], id: pad + "Level", label: "Level", type: "range", min: -24, max: 6, step: 0.5, unit: "dB" },
+  ]),
+];
+
+SoundPad.DRUM_PARAM_DEFAULTS = {
+  layer: "", layerLevel: -6,
+  ...Object.fromEntries(SoundPad.DRUM_PADS.flatMap((pad) => [[pad + "Tune", 0], [pad + "Decay", 1], [pad + "Level", 0]])),
+};
+
+SoundPad.drumParams = (overrides) => ({ ...SoundPad.DRUM_PARAM_DEFAULTS, ...(overrides || {}) });
+
+/** Every kit can be layered under / over another one (a sampled kit's punch + a synth kit's body…). */
+SoundPad.refreshDrumLayerOptions = () => {
+  const item = SoundPad.DRUM_PARAMS.find((s) => s.id === "layer");
+  item.options = [["", "None"], ...SoundPad.DRUM_KITS.map((k) => [k.id, k.name])];
+};
+SoundPad.refreshDrumLayerOptions();
+
 SoundPad.DrumKit = class DrumKit {
-  constructor(engine, channel, kitId) {
+  constructor(engine, channel, kitId, overrides) {
     this.engine = engine;
     this.channel = channel || null;
     this.curves = {};
     this.toneIn = null;      // first node of the kit's tone stage (if any)
+    this.p = SoundPad.drumParams(overrides);
 
-    // id, display name, keyboard key, and a play(time, out) function.
+    // id, display name, keyboard key, and a play(time, out, voices, mod) function.
+    // mod = { tn: pitch ratio, dc: decay factor } from the pad's Tune / Decay controls.
     this.drums = [
-      { id: "kick",  name: "Kick",       key: "Z", play: (t, o) => this._kick(t, o) },
-      { id: "snare", name: "Snare",      key: "X", play: (t, o) => this._snare(t, o) },
-      { id: "clap",  name: "Clap",       key: "C", play: (t, o) => this._clap(t, o) },
-      { id: "hat",   name: "Closed Hat", key: "V", play: (t, o) => this._hat(t, o, this.v.hat.closed) },
-      { id: "open",  name: "Open Hat",   key: "B", play: (t, o) => this._hat(t, o, this.v.hat.open) },
-      { id: "ltom",  name: "Low Tom",    key: "A", play: (t, o) => this._tom(t, o, this.v.tom.ltom) },
-      { id: "mtom",  name: "Mid Tom",    key: "S", play: (t, o) => this._tom(t, o, this.v.tom.mtom) },
-      { id: "htom",  name: "High Tom",   key: "D", play: (t, o) => this._tom(t, o, this.v.tom.htom) },
-      { id: "rim",   name: "Rimshot",    key: "F", play: (t, o) => this._rim(t, o) },
-      { id: "cow",   name: "Cowbell",    key: "G", play: (t, o) => this._cowbell(t, o) },
-      { id: "ride",  name: "Ride",       key: "N", play: (t, o) => this._ride(t, o) },
-      { id: "crash", name: "Crash",      key: "M", play: (t, o) => this._crash(t, o) },
-    ];
+      { id: "kick",  key: "Z", play: (t, o, v, m) => this._kick(t, o, v.kick, m) },
+      { id: "snare", key: "X", play: (t, o, v, m) => this._snare(t, o, v.snare, m) },
+      { id: "clap",  key: "C", play: (t, o, v, m) => this._clap(t, o, v.clap, m) },
+      { id: "hat",   key: "V", play: (t, o, v, m) => this._hat(t, o, v.hat, v.hat.closed, m) },
+      { id: "open",  key: "B", play: (t, o, v, m) => this._hat(t, o, v.hat, v.hat.open, m) },
+      { id: "ltom",  key: "A", play: (t, o, v, m) => this._tom(t, o, v.tom, v.tom.ltom, m) },
+      { id: "mtom",  key: "S", play: (t, o, v, m) => this._tom(t, o, v.tom, v.tom.mtom, m) },
+      { id: "htom",  key: "D", play: (t, o, v, m) => this._tom(t, o, v.tom, v.tom.htom, m) },
+      { id: "rim",   key: "F", play: (t, o, v, m) => this._rim(t, o, v.rim, m) },
+      { id: "cow",   key: "G", play: (t, o, v, m) => this._cowbell(t, o, v.cow, m) },
+      { id: "ride",  key: "N", play: (t, o, v, m) => this._ride(t, o, v.ride, m) },
+      { id: "crash", key: "M", play: (t, o, v, m) => this._crash(t, o, v.crash, m) },
+    ].map((d) => ({ ...d, name: SoundPad.DRUM_NAMES[d.id] }));
     this.byId = Object.fromEntries(this.drums.map((d) => [d.id, d]));
-    this.setPreset(kitId);
+    this.setPreset(kitId, true);
   }
 
   get ctx() { return this.engine.ctx; }
 
-  /** Where voices go: the kit's tone stage if it has one, else the track channel. */
-  get out() {
+  /** Where a kit's voices go: its tone stage if it has one, else the track channel. */
+  _outFor(kit) {
     const dest = this.channel ? this.channel.input : this.engine.master;
-    if (!this.kit.tone) return dest;
-    if (!this.toneIn) this._buildTone(dest);
-    return this.toneIn;
+    if (!kit.tone) return dest;
+    this.tones = this.tones || new Map();
+    if (!this.tones.has(kit.id)) this.tones.set(kit.id, this._buildTone(kit.tone, dest));
+    return this.tones.get(kit.id).input;
   }
 
-  /** Switch kit (same pads, different sound). */
-  setPreset(id) {
-    this.kit = SoundPad.drumKit(id);
+  get out() { return this._outFor(this.kit); }
+
+  /** A kit's voice settings (its overrides on top of the default kit). */
+  static voicesOf(kit) {
     const v = {};
     Object.entries(SoundPad.DRUM_DEFAULTS).forEach(([voice, defaults]) => {
-      v[voice] = { ...defaults, ...(this.kit.voices[voice] || {}) };
+      v[voice] = { ...defaults, ...(kit.voices[voice] || {}) };
     });
-    this.v = v;
-    if (this.kit.samples) this.ready().catch(() => {});      // start decoding right away
-    if (this.toneNodes) this.toneNodes.forEach((n) => n.disconnect());
-    this.toneIn = null;
-    this.toneNodes = null;
+    return v;
   }
 
-  _buildTone(dest) {
-    const ctx = this.ctx, tone = this.kit.tone, nodes = [];
+  /** Switch kit (same pads, different sound). The track's tweaks reset (like any preset change). */
+  setPreset(id, keepParams = false) {
+    this.kit = SoundPad.drumKit(id);
+    this.v = DrumKit.voicesOf(this.kit);
+    if (!keepParams) this.p = SoundPad.drumParams({});
+    this._setLayer();
+    if (this.kit.samples) this.ready().catch(() => {});      // start decoding right away
+  }
+
+  /** The track's tweaks (tune / decay / level per pad, the layer kit) — live, also while playing. */
+  setParams(overrides) {
+    this.p = SoundPad.drumParams(overrides);
+    this._setLayer();
+  }
+
+  _setLayer() {
+    const id = this.p.layer;
+    const kit = id && id !== this.kit.id ? SoundPad.DRUM_KITS.find((k) => k.id === id) : null;
+    this.layer = kit ? { kit, v: DrumKit.voicesOf(kit) } : null;
+    if (kit && kit.samples) SoundPad.Samples.loadAll(Object.values(kit.samples).flat(2)).catch(() => {});
+  }
+
+  _buildTone(tone, dest) {
+    const ctx = this.ctx, nodes = [];
     if (tone.crush) {
       const crush = ctx.createWaveShaper();
       crush.curve = this._crushCurve(tone.crush);
@@ -169,22 +229,34 @@ SoundPad.DrumKit = class DrumKit {
     }
     for (let i = 0; i < nodes.length - 1; i++) nodes[i].connect(nodes[i + 1]);
     nodes[nodes.length - 1].connect(dest);
-    this.toneNodes = nodes;
-    this.toneIn = nodes[0];
+    return { input: nodes[0], nodes };
   }
 
-  /** Everything a sampled kit needs, decoded (the WAV export waits for this). */
+  /** Everything a sampled kit (or sampled layer) needs, decoded (the WAV export waits for this). */
   async ready() {
-    if (this.kit.samples) await SoundPad.Samples.loadAll(Object.values(this.kit.samples).flat(2));
+    const files = [this.kit, this.layer && this.layer.kit].filter((k) => k && k.samples)
+      .flatMap((k) => Object.values(k.samples).flat(2));
+    if (files.length) await SoundPad.Samples.loadAll(files);
+  }
+
+  /** A pad's Tune / Decay / Level → { tn: pitch ratio, dc: decay factor, gain }. */
+  _mod(id) {
+    const p = this.p;
+    return {
+      tn: Math.pow(2, (p[id + "Tune"] || 0) / 12),
+      dc: Math.max(0.1, p[id + "Decay"] ?? 1),
+      gain: Math.pow(10, (p[id + "Level"] || 0) / 20),
+    };
   }
 
   /**
    * A sampled kit's hit: the velocity picks the layer (soft … hard), files in a
    * layer alternate. A closed hat chokes a ringing open hat, like a real one.
+   * Tune = playback speed, Decay < 100% = fades the sample out sooner.
    * Returns false if the pad has no sample (yet) — the synth voice plays instead.
    */
-  _sample(id, time, vel) {
-    const layers = this.kit.samples && this.kit.samples[id];
+  _sample(kit, id, time, vel, gain, m) {
+    const layers = kit.samples && kit.samples[id];
     if (!layers || !layers.length) return false;
     const li = Math.min(layers.length - 1, Math.floor(Math.max(0, vel) * layers.length));
     const files = layers[li];
@@ -194,36 +266,52 @@ SoundPad.DrumKit = class DrumKit {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.value = m.tn;
     const g = ctx.createGain();
     // With velocity layers the sample itself gets softer, so the gain changes less.
     const vg = SoundPad.velToGain(vel);
-    g.gain.value = layers.length > 1 ? Math.sqrt(vg) : vg;
-    src.connect(g).connect(this.out);
+    g.gain.value = (layers.length > 1 ? Math.sqrt(vg) : vg) * gain;
+    const len = buf.duration / m.tn;
+    if (m.dc < 1) {
+      g.gain.setValueAtTime(g.gain.value, time + len * m.dc * 0.4);
+      g.gain.setTargetAtTime(0, time + len * m.dc * 0.4, len * m.dc * 0.15);
+    }
+    src.connect(g).connect(this._outFor(kit));
     if ((id === "hat" || id === "open") && this._openHat && this._openHat.until > time) {
       const og = this._openHat.g.gain;
       og.setValueAtTime(og.value, time);
       og.setTargetAtTime(0, time, 0.012);
       this._openHat = null;
     }
-    if (id === "open") this._openHat = { g, until: time + buf.duration };
+    if (id === "open") this._openHat = { g, until: time + len };
     src.start(time);
+    if (m.dc < 1) src.stop(time + len * m.dc + 0.05);
     return true;
+  }
+
+  /** One kit's sound for a pad: its sample, else its synth voice. */
+  _play(kit, v, id, time, vel, gain, m) {
+    if (kit.samples && this._sample(kit, id, time, vel, gain, m)) return;
+    let out = this._outFor(kit);
+    const g = SoundPad.velToGain(vel) * gain;
+    if (g !== 1) {
+      const node = this.ctx.createGain();
+      node.gain.value = g;
+      node.connect(out);
+      out = node;
+    }
+    this.byId[id].play(time, out, v, m);
   }
 
   /** Instrument contract. Drums ignore duration (one-shots). */
   trigger(id, time, durSec, vel = SoundPad.DEFAULT_VEL) {
-    const d = this.byId[id];
-    if (!d) return;
-    if (this.kit.samples && this._sample(id, time, vel)) return;
-    let out = this.out;
-    const gain = SoundPad.velToGain(vel);
-    if (gain !== 1) {
-      const g = this.ctx.createGain();
-      g.gain.value = gain;
-      g.connect(out);
-      out = g;
+    if (!this.byId[id]) return;
+    const m = this._mod(id);
+    this._play(this.kit, this.v, id, time, vel, (this.kit.gain ?? 1) * m.gain, m);
+    if (this.layer) {
+      const lk = this.layer.kit;
+      this._play(lk, this.layer.v, id, time, vel, (lk.gain ?? 1) * m.gain * Math.pow(10, this.p.layerLevel / 20), m);
     }
-    d.play(time, out);
   }
 
   // --- Shared helpers ------------------------------------------------
@@ -256,23 +344,29 @@ SoundPad.DrumKit = class DrumKit {
     return this.curves[key];
   }
 
+  /** A filter frequency kept below Nyquist (a tuned-up hat must not break the filter). */
+  _hz(f) {
+    return Math.min(f, this.ctx.sampleRate * 0.45);
+  }
+
   /**
    * Metallic tone: 6 detuned square oscillators through band/high-pass.
    * This is the core of realistic hats, ride and crash — a square wave's
    * rich harmonics, filtered high, give the clangy metal character.
    */
-  _metal(t, out, { decay, bandpass, highpass, gain }) {
+  _metal(t, out, { decay, bandpass, highpass, gain }, m) {
     const ctx = this.ctx;
-    const fundamental = 40;
+    const fundamental = 40 * m.tn;
     const ratios = [2, 3, 4.16, 5.43, 6.79, 8.21];
 
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = bandpass;
+    bp.frequency.value = this._hz(bandpass * m.tn);
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = highpass;
+    hp.frequency.value = this._hz(highpass * m.tn);
     const g = ctx.createGain();
+    const dur = decay * m.dc;
 
     const oscs = ratios.map((r) => {
       const o = ctx.createOscillator();
@@ -284,33 +378,33 @@ SoundPad.DrumKit = class DrumKit {
     bp.connect(hp).connect(g).connect(out);
 
     g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + decay);
-    oscs.forEach((o) => { o.start(t); o.stop(t + decay + 0.02); });
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    oscs.forEach((o) => { o.start(t); o.stop(t + dur + 0.02); });
   }
 
-  // --- Voices --------------------------------------------------------
+  // --- Voices (k = the kit's settings for this voice, m = the pad's tune / decay) --
 
-  _kick(t, out) {
-    const ctx = this.ctx, k = this.v.kick;
+  _kick(t, out, k, m) {
+    const ctx = this.ctx, decay = k.decay * m.dc;
     // Body: sine with a fast, deep pitch drop, driven through saturation.
     const osc = ctx.createOscillator();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(k.start, t);
-    osc.frequency.exponentialRampToValueAtTime(k.end, t + k.sweep);
+    osc.frequency.setValueAtTime(k.start * m.tn, t);
+    osc.frequency.exponentialRampToValueAtTime(k.end * m.tn, t + k.sweep);
     const shaper = ctx.createWaveShaper();
     shaper.curve = this._driveCurve(k.drive);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(k.level, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + k.decay);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + decay);
     osc.connect(shaper).connect(gain).connect(out);
     osc.start(t);
-    osc.stop(t + k.decay);
+    osc.stop(t + decay);
 
     // Click transient for beater attack (the "hard" part of the front).
     if (!k.click) return;
     const click = ctx.createOscillator();
     click.type = "square";
-    click.frequency.value = k.clickFreq;
+    click.frequency.value = k.clickFreq * m.tn;
     const cGain = ctx.createGain();
     cGain.gain.setValueAtTime(k.click, t);
     cGain.gain.exponentialRampToValueAtTime(0.001, t + k.clickDecay);
@@ -319,82 +413,80 @@ SoundPad.DrumKit = class DrumKit {
     click.stop(t + k.clickDecay + 0.01);
   }
 
-  _snare(t, out) {
-    const ctx = this.ctx, s = this.v.snare;
+  _snare(t, out, s, m) {
+    const ctx = this.ctx, toneDecay = s.toneDecay * m.dc, noiseDecay = s.noiseDecay * m.dc;
     // Tuned two-oscillator body for weight and pitch.
     s.tones.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       osc.type = "triangle";
-      osc.frequency.value = f;
+      osc.frequency.value = f * m.tn;
       const g = ctx.createGain();
       g.gain.setValueAtTime(s.toneLevels[idx] ?? 0.4, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + s.toneDecay);
+      g.gain.exponentialRampToValueAtTime(0.001, t + toneDecay);
       osc.connect(g).connect(out);
       osc.start(t);
-      osc.stop(t + s.toneDecay + 0.01);
+      osc.stop(t + toneDecay + 0.01);
     });
 
     // Bright noise snap = the snare wires.
     const noise = this.engine.noiseSource();
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = s.hp;
+    hp.frequency.value = this._hz(s.hp * m.tn);
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = s.bp;
+    bp.frequency.value = this._hz(s.bp * m.tn);
     bp.Q.value = s.bpQ;
     const g = ctx.createGain();
     g.gain.setValueAtTime(s.noise, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + s.noiseDecay);
+    g.gain.exponentialRampToValueAtTime(0.001, t + noiseDecay);
     noise.connect(hp).connect(bp).connect(g).connect(out);
     noise.start(t);
-    noise.stop(t + s.noiseDecay + 0.02);
+    noise.stop(t + noiseDecay + 0.02);
   }
 
-  _hat(t, out, decay) {
-    const h = this.v.hat;
-    this._metal(t, out, { decay, bandpass: h.bp, highpass: h.hp, gain: h.level });
+  _hat(t, out, h, decay, m) {
+    this._metal(t, out, { decay, bandpass: h.bp, highpass: h.hp, gain: h.level }, m);
   }
 
-  _ride(t, out) {
-    const r = this.v.ride;
+  _ride(t, out, r, m) {
     // Longer metallic sustain plus a tonal "ping" bell.
-    this._metal(t, out, { decay: r.decay, bandpass: r.bp, highpass: r.hp, gain: r.level });
-    const ctx = this.ctx;
+    this._metal(t, out, { decay: r.decay, bandpass: r.bp, highpass: r.hp, gain: r.level }, m);
+    const ctx = this.ctx, bd = 0.4 * m.dc;
     const bell = ctx.createOscillator();
     bell.type = "square";
-    bell.frequency.value = r.bell;
+    bell.frequency.value = r.bell * m.tn;
     const g = ctx.createGain();
     g.gain.setValueAtTime(r.bellLevel, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.001, t + bd);
     bell.connect(g).connect(out);
     bell.start(t);
-    bell.stop(t + 0.42);
+    bell.stop(t + bd + 0.02);
   }
 
-  _crash(t, out) {
-    const c = this.v.crash;
+  _crash(t, out, c, m) {
     // Long metal wash + filtered noise splash.
-    this._metal(t, out, { decay: c.decay, bandpass: c.bp, highpass: c.hp, gain: c.level });
+    this._metal(t, out, { decay: c.decay, bandpass: c.bp, highpass: c.hp, gain: c.level }, m);
+    const decay = c.decay * m.dc;
     const noise = this.engine.noiseSource();
     noise.loop = true;
     const hp = this.ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = c.noiseHp;
+    hp.frequency.value = this._hz(c.noiseHp * m.tn);
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(c.noise, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + c.decay * 0.85);
+    g.gain.exponentialRampToValueAtTime(0.001, t + decay * 0.85);
     noise.connect(hp).connect(g).connect(out);
     noise.start(t);
-    noise.stop(t + c.decay * 0.85 + 0.05);
+    noise.stop(t + decay * 0.85 + 0.05);
   }
 
-  _clap(t, out) {
-    const ctx = this.ctx, c = this.v.clap;
+  _clap(t, out, c, m) {
+    const ctx = this.ctx, tail = Math.max(0.035, c.tail * m.dc);
     // Three quick noise bursts give the characteristic clap flam.
     const filter = ctx.createBiquadFilter();
     filter.type = "bandpass";
-    filter.frequency.value = c.freq;
+    filter.frequency.value = this._hz(c.freq * m.tn);
     filter.Q.value = c.q;
     const gain = ctx.createGain();
     filter.connect(gain).connect(out);
@@ -407,57 +499,57 @@ SoundPad.DrumKit = class DrumKit {
       gain.gain.exponentialRampToValueAtTime(0.03, t + o + 0.02);
     });
     gain.gain.setValueAtTime(c.level, t + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + c.tail);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + tail);
     noise.start(t);
-    noise.stop(t + c.tail + 0.02);
+    noise.stop(t + tail + 0.02);
   }
 
-  _tom(t, out, freq) {
-    const ctx = this.ctx, m = this.v.tom;
+  _tom(t, out, tm, freq, m) {
+    const ctx = this.ctx, f = freq * m.tn, decay = tm.decay * m.dc;
     const osc = ctx.createOscillator();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(freq * m.bend, t);
-    osc.frequency.exponentialRampToValueAtTime(freq, t + 0.1);
+    osc.frequency.setValueAtTime(f * tm.bend, t);
+    osc.frequency.exponentialRampToValueAtTime(f, t + 0.1);
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(m.level, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + m.decay);
+    gain.gain.setValueAtTime(tm.level, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + decay);
     osc.connect(gain).connect(out);
     osc.start(t);
-    osc.stop(t + m.decay + 0.02);
+    osc.stop(t + decay + 0.02);
   }
 
-  _rim(t, out) {
-    const ctx = this.ctx, r = this.v.rim;
+  _rim(t, out, r, m) {
+    const ctx = this.ctx, decay = r.decay * m.dc;
     // Sharp "tick": short tonal blip + a tight noise click.
     const osc = ctx.createOscillator();
     osc.type = "triangle";
-    osc.frequency.value = r.freq;
+    osc.frequency.value = r.freq * m.tn;
     const og = ctx.createGain();
     og.gain.setValueAtTime(r.level, t);
-    og.gain.exponentialRampToValueAtTime(0.001, t + r.decay);
+    og.gain.exponentialRampToValueAtTime(0.001, t + decay);
     osc.connect(og).connect(out);
     osc.start(t);
-    osc.stop(t + r.decay + 0.01);
+    osc.stop(t + decay + 0.01);
 
     const noise = this.engine.noiseSource();
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = 2000;
+    bp.frequency.value = this._hz(2000 * m.tn);
     bp.Q.value = 2;
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(r.noise, t);
-    ng.gain.exponentialRampToValueAtTime(0.001, t + r.decay);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + decay);
     noise.connect(bp).connect(ng).connect(out);
     noise.start(t);
-    noise.stop(t + r.decay + 0.01);
+    noise.stop(t + decay + 0.01);
   }
 
-  _cowbell(t, out) {
-    const ctx = this.ctx, c = this.v.cow;
+  _cowbell(t, out, c, m) {
+    const ctx = this.ctx, decay = c.decay * m.dc;
     // Two square oscillators (classic 808 cowbell ratio) through bandpass.
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    bp.frequency.value = c.bp;
+    bp.frequency.value = this._hz(c.bp * m.tn);
     bp.Q.value = 1;
     const gain = ctx.createGain();
     bp.connect(gain).connect(out);
@@ -465,13 +557,13 @@ SoundPad.DrumKit = class DrumKit {
     c.freqs.forEach((f) => {
       const osc = ctx.createOscillator();
       osc.type = "square";
-      osc.frequency.value = f;
+      osc.frequency.value = f * m.tn;
       osc.connect(bp);
       osc.start(t);
-      osc.stop(t + c.decay + 0.03);
+      osc.stop(t + decay + 0.03);
     });
     gain.gain.setValueAtTime(c.level, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + c.decay);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + decay);
   }
 };
 
@@ -480,5 +572,8 @@ SoundPad.Instruments.register("drums", {
   editor: "DrumView",
   presets: SoundPad.DRUM_KITS,
   defaultPreset: "hard",
-  create: (engine, channel, preset) => new SoundPad.DrumKit(engine, channel, preset),
+  params: SoundPad.DRUM_PARAMS,
+  effectiveParams: (track) => SoundPad.drumParams(track.params),
+  panel: { compact: true, collapsed: true },     // 38 controls: folded until you open it
+  create: (engine, channel, preset, overrides) => new SoundPad.DrumKit(engine, channel, preset, overrides),
 });

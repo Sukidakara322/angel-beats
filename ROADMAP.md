@@ -11,35 +11,42 @@ What decides "production quality", in order of impact:
 3. **Mix.** Automation, buses, glue compression, a loud and clean master at a target loudness. → Stage 3–4
 4. **Workflow.** Undo, fast editing and arranging, so a whole song is practical to finish. → Stages 1, 5
 
-Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-21
+Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-22
 
-**Stages 1–5 are built.** Known limits: one time signature per song; the Patterns piano roll
+**Stages 1–6 are built.** Known limits: one time signature per song; the Patterns piano roll
 edits on a 1/16 grid (Lines has triplets / 1/32); recorded takes are placed linearly (a take recorded
-across a loop wrap just runs on past the loop end).
+across a loop wrap just runs on past the loop end); a part is at most 32 bars (a longer MIDI file
+imported into a part is cut there — import it in Lines mode instead).
 
-## Next up — Stage 6 (agreed 2026-12-21, to start next session)
+## Stage 6 — Synth-only songs at release quality, song length, your own storage folder (2026-12-22)
 Goal: fully synthesized songs that sound like Spotify releases, plus a clear song timeline and
 storage in a folder you choose. Found by measuring a dense synth-only song (drums + supersaw
-chords + 808 bass).
+chords + 808 bass): −8.65 LUFS at 0 dB faders, Loudness +6 / +12 changed nothing (the limiter was
+crushing it), true peak −0.72 dBTP.
 
-| | Item | Why / notes |
+| | Item | Notes |
 |---|---|---|
-| ⬜ | **Fix gain staging** | Measured: the synth test song hits −8.5 LUFS at 0 dB faders, and Loudness +6 / +12 dB changes nothing (−8.4): the limiter is already crushing it. Rebalance synth preset levels / headroom, and show a clear warning when limiting is constantly high |
-| ⬜ | **True-peak limiter** | Measured −0.66 dBTP (sample peak −1.01 dBFS). Spotify asks for ≤ −1 dBTP, or encoding to Ogg / AAC can clip. Oversampled peak detection in the limiter worklet; export reports true peak |
-| ⬜ | **Full synth editor** | Synths have NO sound controls today (22 fixed presets; one filter sweep, vibrato only). Add oscillators (2–3, waveforms, detune, unison), filter with its own envelope, LFOs, glide, amp ADSR, save your own presets, more built-in presets |
-| ⬜ | **Drum kit controls** | Per drum: tune, decay, level (+ layering a sample with the synth voice). Kits have no controls today |
-| ⬜ | **Pro effects** | Parametric EQ (bands with Q, high cut), compressor with attack / release / ratio, algorithmic reverb, stereo widener, de-esser |
-| ⬜ | **MIDI file import / export** | Use chord / melody packs; take parts to other apps |
-| ⬜ | **Song timeline: always see the song's length** | The song being made needs a visible timeline that shows the current length (time m:ss and bars), where the playhead is, and the sections — in Lines and Song views |
-| ⬜ | **Storage in a folder you choose** | Save songs, created parts and samples locally, in a folder you pick (not in the browser). Today: songs are files in ./storage and samples in ./samples when started with start.bat (in the browser's storage only without the server). Needed: a settings field for the storage folder (server.js reads / writes there), a library of saved parts (reuse a riff in any song), autosave of the work in progress |
+| ✅ | **Gain staging** | Every synth preset measured on a standard phrase (bass / lead line, 4-note pad / keys chords) and levelled to its category (they spread over 12 dB: String Ensemble −7, Pluck Bass −19 LUFS); drum kits levelled to each other. Master trim −6 → **−9 dB**. Measured: the same synth song now −12.8 LUFS at 0 dB, and Loudness +6 really gives −9.5. A typical mix at 0 dB faders reads ≈ −14.6 LUFS with ~0.1 dB limiting. **Warning:** the song bar shows "⚠ Limiter −x dB" in red when the limiter's *average* gain reduction over 3 s passes 3 dB (Mixer → Master shows the same number) |
+| ✅ | **True-peak limiter** | 4× oversampled peak detection in the limiter worklet (polyphase windowed sinc), ceiling −1.2 dBTP. Measured with an independent 8× check: −1.07 dBTP on the dense song, also at +12 dB Loudness and on a worst-case fs/4 sine. Exports report true peak ("… · true peak −1.2 dBTP"); Mixer → Master shows the max since ▶ |
+| ✅ | **Full synth editor** | Synth tracks have Sound controls now: engine (Analog / FM / Organ), level, mono, glide · 3 oscillators (wave, level, pitch, fine, unison 1–8, detune spread, stereo width) + sub + noise + drive · filter LP / HP / BP (cutoff, resonance, key track, envelope amount) with its own ADSR · amp ADSR · pitch drop · vibrato · LFO → cutoff / volume / pan / pitch, free Hz or synced (1 bar … 1/16, triplet). Frequencies and times use log sliders; double-click a slider = back to the preset. **Save as preset…** keeps your sound in "My sounds" (in the storage folder; a song carries copies of the ones it uses). The 22 presets were turned into these controls without changing their sound (measured within 0.2 dB); 8 new ones: Wobble Bass, 808 Glide, Glide Lead, Chip Lead, Sweep Pad, Brass Stab, Vibe Keys, Arp Pluck. Every control can be automated |
+| ✅ | **Drum kit controls** | Per pad: Tune (±12 st), Decay (25–200%), Level (dB) — synth voices and samples (tune = speed, shorter decay = fade). **Layer kit**: any other kit (synth or sampled) plays together with it at its own level. Folded by default (the panel's ▸ header) |
+| ✅ | **Pro effects** | Per track / bus: parametric EQ (low cut, low shelf + freq, two bells with freq + Q, high shelf + freq, high cut) · compressor with threshold / ratio / attack / release / make-up (Chrome's hidden auto make-up is divided out, so the numbers are honest — old songs' one-knob setting is converted) · de-esser (amount + frequency, split-band) · stereo width 0–200% (mid / side). Reverb bus: algorithmic room / hall / plate (worklet, live decay + damping) next to the synthetic room and IR files, plus pre-delay, low cut, high cut for every kind |
+| ✅ | **MIDI file import / export** | Export: Export → "MIDI file" (whole song, one track per track / line, drums on channel 10, tempo changes, time signature; triplets exact), MIDI out on a part / in Lines. Import: Lines → every track becomes a line (instrument picked from the GM program or the track name); Patterns → one track = a new part on the open track, several = new tracks placed at bar 1. An empty song takes the file's tempo |
+| ✅ | **Song timeline: always see the song's length** | A song bar under the transport in every tab: length (m:ss with tempo changes, and bars), sections (markers) as coloured blocks, loop region, playhead and position (m:ss.s · bar). Click a section to loop it, outside = loop off |
+| ✅ | **Storage in a folder you choose** | Saved Projects → 📁 **Storage folder…**: any folder on the computer (optionally copying what you have). It holds `songs/`, `samples/`, `parts/` (the parts library), `presets.json` (My sounds) and `autosave/`. Default = the app folder as before (./storage, ./samples). **Parts library**: "⤓ To library" / "Library ▾" in the part bar and in the Lines edit bar (a selection or a whole line) — reuse riffs in any song. **Autosave** every 8 s (and when the page closes); next start offers "Restore / Discard". Without the server (index.html opened directly) everything still falls back to browser storage — start with start.bat |
 
-### Gain staging (done 2026-12-21, applies to every song)
-- The summed mix is trimmed **−6 dB** before the master chain. Before, a plain drums + guitar
-  song drove the limiter 8 dB deep; now ~1–2 dB (transients only). Use **Loudness** on the
-  Master strip to get level back on purpose, watching the LUFS meter.
-- Guitar amps −4 dB and bass amps −2 dB: measured on a standard phrase they were 5–6 dB / 2 dB
-  louder than synths and drums at the same fader. (Metal Rhythm preset +2.3 dB to compensate
-  for its short palm-muted notes.) Old songs: the guitar sits a bit lower in the balance.
+Also fixed on the way: Web Audio gives low / high-pass Q in dB — the master **Multiband** crossovers
+(Q 0.707) peaked +7 dB at 200 Hz and 3 kHz whenever Multiband was on; they are Butterworth now
+(measured flat 100 Hz–8 kHz).
+
+### Gain staging (applies to every song)
+- The summed mix is trimmed **−9 dB** before the master chain (−6 dB until 2026-12-21). At 0 dB
+  faders a typical mix sits near −14 LUFS with the limiter catching only the odd peak; use
+  **Loudness** on the Master strip to get louder on purpose, watching the LUFS meter / the song bar.
+- Synth presets and drum kits are levelled by measurement (see Stage 6). Guitar amps −4 dB and bass
+  amps −2 dB (2026-12-21): measured 5–6 dB / 2 dB louder than synths and drums at the same fader.
+  Old songs: everything is 3 dB quieter at the same Loudness; synths that were too hot (pads,
+  strings, supersaw) sit lower in the balance.
 
 ---
 
@@ -68,9 +75,9 @@ chords + 808 bass).
 | | Item | Notes |
 |---|---|---|
 | ✅ | Double-tracking (guitar, bass, synths) | Two independent takes panned L/R with timing + pitch differences — the standard metal / grunge rhythm sound |
-| ✅ | Look-ahead brickwall limiter (AudioWorklet, ceiling −1 dBFS) | Replaces the compressor + clipper; peaks measured at −1.01 dBFS even at +12 dB Loudness |
+| ✅ | Look-ahead brickwall limiter (AudioWorklet) | Replaces the compressor + clipper; true-peak since Stage 6 (−1.2 dBTP ceiling) |
 | ✅ | Master section: Glue compressor + Loudness (drive into limiter) | Mixer → Master |
-| ✅ | Loudness meter (LUFS short-term / integrated) + limiting amount | Mixer master strip; exports report integrated LUFS (BS.1770 gating). True peak: not yet |
+| ✅ | Loudness meter (LUFS short-term / integrated) + limiting amount + true peak | Mixer master strip; exports report integrated LUFS (BS.1770 gating) and true peak |
 | ✅ | Drive (saturation) per track | Mixer → track effects |
 | ✅ | Export 16-bit (dithered) / 24-bit WAV, and stems (one WAV per track, same length) | Stems skip the master glue / loudness |
 | ✅ | Automation lanes: volume, pan, low-pass, high-pass, reverb / delay send per track or bus, master volume, tempo, and every instrument sound control (amp drive, tone, sampler filter…) | "Automation" strip under Lines and under the Song timeline; click = point, drag, right-click = delete, Shift+drag = draw. Identical in the export (instrument controls are applied at exact render times) |

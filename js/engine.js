@@ -70,6 +70,7 @@ SoundPad.Engine = class Engine {
     try {
       await ctx.audioWorklet.addModule("js/limiter-worklet.js");
       await ctx.audioWorklet.addModule("js/dynamics-worklet.js");
+      await ctx.audioWorklet.addModule("js/reverb-worklet.js");
       return (ctx._spWorklets = true);
     } catch (err) {
       console.warn("[Sound Pad audio] limiter worklet unavailable, using the fallback:", err);
@@ -81,7 +82,7 @@ SoundPad.Engine = class Engine {
    * The master section (shared by live playback and the offline export):
    *
    *   master (sum of all channels + effect returns) → master fader
-   *     → glue compressor (+ make-up) → loudness drive → look-ahead limiter (ceiling −1 dBFS)
+   *     → glue compressor (+ make-up) → loudness drive → look-ahead true-peak limiter (ceiling −1.2 dBTP)
    *     → soft clipper (safety only: the limiter already keeps peaks under it)
    *     → live: monitor volume (the transport's Volume slider) → speakers
    *     → offline: straight to the render (the monitor knob isn't part of the song)
@@ -111,7 +112,9 @@ SoundPad.Engine = class Engine {
     // Multiband compressor (mix.multiband 0…1): lows / mids / highs (crossovers 200 Hz, 3 kHz,
     // Linkwitz–Riley) each get their own compressor — tames a boomy low end without ducking the
     // vocals or cymbals. At 0 the band path is switched out entirely (straight wire).
-    const LR = (type, f) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Math.SQRT1_2; return b; };
+    // Butterworth sections (Web Audio's low / high-pass Q is in dB: −3.01 dB, not 0.707 — that peaked
+    // +0.7 dB per filter and summed the bands to +7 dB bumps at 200 Hz and 3 kHz).
+    const LR = (type, f) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = SoundPad.Mix.BUTTERWORTH_Q; return b; };
     this.mbDry = ctx.createGain();
     this.mbWet = ctx.createGain();
     this.mbOut = ctx.createGain();
@@ -135,12 +138,22 @@ SoundPad.Engine = class Engine {
     this.mbOut.connect(this.drive);
 
     this.gainReduction = 1;            // limiter gain right now (1 = not limiting), for the meter
+    this.truePeak = 0;                 // output true peak (linear) over the last ~50 ms
+    this.truePeakMax = 0;              // highest output true peak since the last resetMeters() (▶)
+    this._grHistory = [];              // limiter gain, ~20 readings a second
     if (ctx._spWorklets) {
       this.limiter = new AudioWorkletNode(ctx, "soundpad-limiter", {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
         channelCount: 2, channelCountMode: "explicit",
       });
-      this.limiter.port.onmessage = (e) => { this.gainReduction = e.data; };
+      this.limiter.port.onmessage = (e) => {
+        const d = e.data;
+        this.gainReduction = d.gr;
+        this.truePeak = d.tp;
+        if (d.tp > this.truePeakMax) this.truePeakMax = d.tp;
+        this._grHistory.push(d.gr);
+        if (this._grHistory.length > 60) this._grHistory.shift();      // the last ~3 s
+      };
     } else {
       // Fallback (no worklets): a fast, hard compressor — lets brief peaks through to the clipper.
       this.limiter = ctx.createDynamicsCompressor();
@@ -165,7 +178,7 @@ SoundPad.Engine = class Engine {
     // The clipper only shapes brief peaks above −2 dBFS, so aliasing stays negligible.
     this.clipper.oversample = "none";
     if (ctx._spWorklets) {
-      // The look-ahead limiter already holds every peak at −1 dBFS: the clipper passes audio untouched.
+      // The look-ahead limiter already holds every (true) peak under −1 dBTP: the clipper passes audio untouched.
       this.clipIn.gain.value = 1;
       this.clipper.curve = null;
     }
@@ -247,6 +260,23 @@ SoundPad.Engine = class Engine {
       set(b.makeup.gain, Math.pow(10, (5 * mb) / 20));
     });
     this.buses.apply(mix, this.bpm, immediate);
+  }
+
+  /** Start the "since ▶" readings over (true-peak max, limiting history). */
+  resetMeters() {
+    this.truePeakMax = 0;
+    this._grHistory = [];
+  }
+
+  /**
+   * How hard the limiter has been working over the last ~3 s while playing:
+   * the AVERAGE gain reduction in dB (not the momentary peaks a transient causes).
+   */
+  limitingDb() {
+    const h = this._grHistory || [];
+    if (h.length < 10) return 0;
+    const avg = h.reduce((a, g) => a - 20 * Math.log10(Math.max(1e-4, g)), 0) / h.length;
+    return avg;
   }
 
   /** Master output level right now (linear peak), for the mixer's master meter. */
@@ -429,7 +459,9 @@ SoundPad.Engine = class Engine {
 };
 
 /** Trim on the summed mix before the master chain (see _buildGraph). */
-SoundPad.Engine.HEADROOM_DB = -6;
+// −9 dB: measured, a mix of drums + bass + chords + lead at 0 dB faders then lands near −14 LUFS
+// (the streaming level) with the limiter only catching the odd peak; Loudness gets it louder on purpose.
+SoundPad.Engine.HEADROOM_DB = -9;
 
 // The per-track Channel (EQ, compressor, chorus, sidechain, fader, pan, sends)
 // and the shared Reverb / Delay buses live in js/mix.js.

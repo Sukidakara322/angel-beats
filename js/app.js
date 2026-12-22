@@ -125,6 +125,15 @@
   const modeBtns = [$("modePatterns"), $("modeLines")];
   const undoBtn = $("undoBtn");
   const redoBtn = $("redoBtn");
+  const folderBtn = $("folderBtn");
+  const restoreBar = $("restoreBar");
+  const restoreText = $("restoreText");
+  const pbToLib = $("pbToLib");
+  const pbFromLib = $("pbFromLib");
+  const pbMidiIn = $("pbMidiIn");
+  const pbMidiOut = $("pbMidiOut");
+  // The whole song at a glance under the transport: length, sections, playhead, loudness.
+  const overview = new SoundPad.SongOverview($("songBar"), { engine, onLoop: (sec) => loopSection(sec) });
 
   const IDLE_HINT = "▶ / Space plays the open tab: a track's part, or the whole song";
   const LINES_HINT = "▶ / Space plays every line together · the keyboard plays the selected line";
@@ -157,6 +166,7 @@
     songView = linesView = null;
 
     project = next;
+    overview.setProject(project);
     SoundPad.Meter.apply(project);           // bar length for every view (time signature)
     meterInput.value = SoundPad.Meter.label();
     mode = L.isLines(project) ? "lines" : "patterns";
@@ -188,11 +198,12 @@
 
       // Instruments with adjustable sound get a "Sound controls" panel above the editor.
       let panel = null;
-      if (def.params) {
+      if (def.params || def.paramsFor) {
         const host = document.createElement("section");
         root.appendChild(host);
         panel = new SoundPad.ParamPanel(host, {
-          schema: def.params,
+          ...SoundPad.ParamPanel.optionsFor(def, track.type),
+          schema: () => SoundPad.Instruments.paramsOf(track),
           values: () => def.effectiveParams(track),
           edited: () => Object.keys(track.params).length > 0,
           onChange: (id, value, commit) => {
@@ -205,6 +216,13 @@
             instrument.setParams(track.params);
             panel.render();
             previewSound(rtOf(track.id));
+          },
+          actions: def.panelActions ? def.panelActions(track, (id) => presetSaved(track.id, id)) : [],
+          onDefault: (id) => {
+            const { [id]: _, ...rest } = track.params;
+            track.params = rest;
+            instrument.setParams(track.params);
+            panel.render();
           },
         });
         panel.render();
@@ -282,6 +300,8 @@
         mountProject(project);
       },
       onConvert: convertProject,
+      onPresetSaved: presetSaved,
+      onImportMidi: async () => { const f = await pickFile(".mid,.midi,audio/midi"); if (f) importMidi(f); },
     });
     linesView.build();
 
@@ -541,6 +561,7 @@
     } else {
       player.sync();
       if (engine.loudness) engine.loudness.reset();     // integrated LUFS = this playback
+      engine.resetMeters();                             // true-peak max + limiter history too
       engine.start();
       maybeStartTake();
       // The reference track (A/B) runs alongside, from the same song position.
@@ -741,6 +762,21 @@
     }
   }
 
+  /** A track's sound was saved as a user preset ("Save as preset…"): the track now uses it, menus list it. */
+  function presetSaved(trackId, presetId) {
+    const rt = rtOf(trackId);
+    if (!rt) return;
+    P.setTrackPreset(project, trackId, presetId);
+    rt.instrument.setPreset(presetId);
+    if (rt.panel) rt.panel.render();
+    if (rt.tab) rt.tab.title = `${SoundPad.Instruments.presetOf(rt.track).name} · double-click to rename`;
+    buildAddMenu();
+    if (active === trackId) renderPartBar();
+    if (linesView) linesView.render();
+    history.check();
+    statusHint.textContent = `Saved "${SoundPad.Instruments.presetOf(rt.track).name}" to My sounds — pick it for any synth track, in any song`;
+  }
+
   function changePreset(preset) {
     const rt = activeRt();
     P.setTrackPreset(project, rt.track.id, preset);    // also resets the track's tweaks
@@ -809,6 +845,7 @@
 
     pbTrackEl.textContent = "Parts";
     partBarEl.querySelector(".partrow").classList.toggle("hidden", track.type === "audio");   // audio tracks have clips, not parts
+    pbMidiOut.disabled = pbToLib.disabled = !P.currentPart(project, track)?.notes.length;
     pbChipsEl.innerHTML = "";
     parts.forEach((part) => {
       const chip = document.createElement("button");
@@ -861,16 +898,226 @@
     partChanged();
   });
 
+  // --- Song overview: click a section = loop it ---------------------------
+
+  function loopSection(sec) {
+    if (isLines()) {
+      if (sec) { L.setLoop(project, sec.start, sec.end); L.setLoopOn(project, true); }
+      else L.setLoopOn(project, false);
+    } else if (sec) P.setLoop(project, sec.start, sec.end);
+    else P.clearLoop(project);
+    player.sync();
+    if (linesView) linesView.render();
+    if (songView && active === SONG) songView.render();
+    history.check();
+    statusHint.textContent = sec ? `Looping "${sec.name}" (${L.fmtPos(sec.start)} → ${L.fmtPos(sec.end)}) — click outside the sections to play the whole song` : "Loop off — the whole song plays";
+  }
+
+  // --- Parts library + MIDI files (part bar) --------------------------------
+
+  /** Ask for a file (accept = extensions) → the File, or null. */
+  function pickFile(accept) {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = accept;
+      input.addEventListener("change", () => resolve(input.files[0] || null));
+      input.click();
+    });
+  }
+
+  pbToLib.addEventListener("click", async () => {
+    const rt = activeRt();
+    if (!rt || rt.track.type === "audio") return;
+    const part = P.currentPart(project, rt.track);
+    if (!part.notes.length) { statusHint.textContent = "This part is empty — nothing to keep"; return; }
+    const name = prompt("Name it in your parts library", part.name);
+    if (name === null) return;
+    try {
+      const rec = await SoundPad.PartsLibrary.save({
+        name, drums: rt.track.type === "drums", type: rt.track.type, preset: rt.track.preset,
+        notes: part.notes, length: P.partLength(part), bpm: project.bpm,
+      });
+      statusHint.textContent = `"${rec.name}" is in your parts library — Library ▾ adds it to any ${rt.track.type === "drums" ? "drum " : ""}track, in any song`;
+    } catch (err) {
+      statusHint.textContent = `Saving to the library failed: ${err.message || err}`;
+    }
+  });
+
+  pbFromLib.addEventListener("click", () => {
+    const rt = activeRt();
+    if (!rt || rt.track.type === "audio") return;
+    SoundPad.PartsLibrary.menu(pbFromLib, { drums: rt.track.type === "drums" }, (lib) => {
+      const part = P.addPart(project, rt.track.id, P._uniqueName(project, rt.track.id, lib.name, false));
+      part.notes = SoundPad.PartsLibrary.notesAt(lib).filter((n) => n.step < P.MAX_PART_STEPS);
+      P.setPartLength(part, lib.length);
+      partChanged();
+      history.check();
+      statusHint.textContent = `Added "${part.name}" from the library — place it on the Song timeline`;
+    });
+  });
+
+  pbMidiOut.addEventListener("click", () => {
+    const rt = activeRt();
+    if (!rt || rt.track.type === "audio") return;
+    const part = P.currentPart(project, rt.track);
+    if (!part.notes.length) { statusHint.textContent = "This part is empty — nothing to export"; return; }
+    const data = SoundPad.MidiFile.partToMidi(part, rt.track, project);
+    SoundPad.Export.download(new Blob([data], { type: "audio/midi" }), `${part.name.replace(/[\\/:*?"<>|]+/g, "_")}.mid`);
+    statusHint.textContent = `Saved "${part.name}.mid"`;
+  });
+
+  pbMidiIn.addEventListener("click", async () => {
+    const file = await pickFile(".mid,.midi,audio/midi");
+    if (file) importMidi(file, activeRt());
+  });
+
+  /**
+   * A MIDI file → notes. Lines: every MIDI track becomes a new line. Patterns: a single
+   * track goes into a new part of the open track (if it fits: drums ↔ drums); otherwise
+   * every MIDI track becomes a new track with its part placed at bar 1 on the Song timeline.
+   */
+  async function importMidi(file, rt = null) {
+    let mf;
+    try {
+      mf = SoundPad.MidiFile.read(await file.arrayBuffer());
+    } catch (err) {
+      statusHint.textContent = `Can't read "${file.name}": ${err.message || err}`;
+      return;
+    }
+    if (!mf.tracks.length) { statusHint.textContent = `"${file.name}" has no notes`; return; }
+    const base = file.name.replace(/\.midi?$/i, "").slice(0, 30);
+    // An empty song takes the file's tempo.
+    const empty = isLines() ? !L.end(project) : !P.songEnd(project) && project.parts.every((x) => !x.notes.length);
+    let tempoNote = "";
+    if (mf.bpm && mf.bpm !== project.bpm) {
+      if (empty) { engine.setBpm(mf.bpm); project.bpm = engine.bpm; bpmInput.value = engine.bpm; tempoNote = ` · tempo set to ${project.bpm} BPM`; }
+      else tempoNote = ` · the file is at ${mf.bpm} BPM, the song stays at ${project.bpm}`;
+    }
+    const sound = (t) => SoundPad.MidiFile.soundFor(t.program, t.drums, t.name);
+    // Notes outside the instrument's keyboard (its editor's range) move by octaves into it.
+    const fit = (notes, track) => {
+      const def = SoundPad.Instruments.get(track.type);
+      const o = def.editorOptions ? def.editorOptions(track) : null;
+      if (!o || track.type === "drums") return notes;
+      return notes.map((n) => {
+        let k = n.key;
+        while (k < o.low) k += 12;
+        while (k > o.high) k -= 12;
+        return k === n.key ? n : { ...n, key: k };
+      });
+    };
+    if (isLines()) {
+      const room = L.MAX_LINES - project.tracks.length;
+      const add = mf.tracks.slice(0, Math.max(0, room));
+      add.forEach((t) => {
+        const snd = sound(t);
+        const line = L.addLine(project, snd.type, mf.tracks.length === 1 ? base : t.name, snd.preset);
+        line.notes = fit(t.notes.filter((n) => n.step < L.MAX_STEPS), line);
+      });
+      mountProject(project, LINES);
+      history.check();
+      statusHint.textContent = `Imported ${add.length} line${add.length === 1 ? "" : "s"} from "${file.name}"${add.length < mf.tracks.length ? ` (${mf.tracks.length - add.length} didn't fit — 32 lines max)` : ""}${tempoNote}`;
+      return;
+    }
+    const fits = rt && rt.track.type !== "audio" && mf.tracks.length === 1 && (rt.track.type === "drums") === mf.tracks[0].drums;
+    if (fits) {
+      const t = mf.tracks[0];
+      const part = P.addPart(project, rt.track.id, P._uniqueName(project, rt.track.id, base, false));
+      part.notes = fit(t.notes.filter((n) => n.step < P.MAX_PART_STEPS), rt.track);
+      partChanged();
+      history.check();
+      statusHint.textContent = `Imported "${file.name}" as the part "${part.name}" (${part.notes.length} notes)${tempoNote}`;
+      return;
+    }
+    const room = P.MAX_TRACKS - project.tracks.length;
+    const add = mf.tracks.slice(0, Math.max(0, room));
+    add.forEach((t) => {
+      const snd = sound(t);
+      const track = P.addTrack(project, snd.type, mf.tracks.length === 1 ? base : t.name, snd.preset);
+      const part = P.currentPart(project, track);
+      part.name = P._uniqueName(project, track.id, base, false);
+      part.notes = fit(t.notes.filter((n) => n.step < P.MAX_PART_STEPS), track);
+      P.addClip(project, part.id, 0);
+    });
+    mountProject(project, SONG);
+    history.check();
+    statusHint.textContent = `Imported ${add.length} track${add.length === 1 ? "" : "s"} from "${file.name}" — placed at bar 1 on the Song timeline${tempoNote}`;
+  }
+
   // --- Save / load ---------------------------------------------------
+
+  /** What gets saved: a Lines project as its own kind of record; your own synth sounds travel along. */
+  function currentRecord() {
+    const rec = isLines() ? L.toRecord(project) : { ...project };
+    rec.userPresets = SoundPad.SynthUser.usedBy(project);
+    return rec;
+  }
 
   async function saveCurrent() {
     project.name = (seqNameInput.value || "").trim() || "Untitled song";
-    // A Lines project is saved as its own kind of record: one entry per line.
-    const record = await SoundPad.Store.save(isLines() ? L.toRecord(project) : project);
+    let record;
+    try {
+      record = await SoundPad.Store.save(currentRecord());
+    } catch (err) {
+      statusHint.textContent = `Saving failed: ${err.message || err}`;
+      return;
+    }
     currentSeqId = record.id;
     seqNameInput.value = record.name;
+    markAutosaved();
+    SoundPad.Store.clearAutosave(mode);           // saved for real: nothing to restore
+    statusHint.textContent = `Saved "${record.name}"${SoundPad.Store.folder ? ` in ${SoundPad.Store.folder}` : ""}`;
     renderLibrary();
   }
+
+  // --- Autosave: the work in progress, every few seconds (in the storage folder) ----------
+
+  const lastAuto = { patterns: null, lines: null };
+  const autoJson = () => JSON.stringify(isLines() ? L.toRecord(project) : project, (k, v) => (VIEW_KEYS.has(k) ? undefined : v));
+  /** The open project as it is now counts as saved (a fresh / loaded / just-saved song needs no autosave). */
+  function markAutosaved() { if (project) lastAuto[mode] = autoJson(); }
+
+  function autosaveNow(beacon = false) {
+    if (!project) return;
+    const json = autoJson();
+    if (json === lastAuto[mode]) return;
+    lastAuto[mode] = json;
+    const body = { record: currentRecord(), seqId: currentSeqId, name: seqNameInput.value };
+    if (beacon && SoundPad.Store.useServer && navigator.sendBeacon) {
+      navigator.sendBeacon("/api/autosave", new Blob([JSON.stringify({ ...body, kind: mode })], { type: "text/plain" }));
+    } else {
+      SoundPad.Store.autosave(mode, body).catch(() => { lastAuto[mode] = null; });
+    }
+  }
+  setInterval(() => autosaveNow(), 8000);
+  window.addEventListener("beforeunload", () => autosaveNow(true));
+
+  /** At start: unsaved work from last time (the newer of the two kinds) → a bar offering to restore it. */
+  async function offerRestore() {
+    const found = (await Promise.all(["patterns", "lines"].map((k) => SoundPad.Store.restore(k))))
+      .filter((a) => a && a.record).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+    const a = found[0];
+    if (!a) return;
+    const when = new Date(a.savedAt || Date.now());
+    const lines = L.isLines(a.record);
+    restoreText.textContent = `Unsaved work from ${when.toLocaleDateString()} ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` +
+      ` — "${a.name || a.record.name || "Untitled song"}" (${lines ? "Lines" : "Patterns"})`;
+    restoreBar.classList.remove("hidden");
+    $("restoreBtn").onclick = () => {
+      restoreBar.classList.add("hidden");
+      openRecord(a.record, a.seqId || null, a.name || a.record.name || "");
+      statusHint.textContent = "Restored your unsaved work — Save to keep it";
+      lastAuto[mode] = null;                      // still unsaved: keep autosaving it
+    };
+    $("restoreDiscard").onclick = () => {
+      restoreBar.classList.add("hidden");
+      ["patterns", "lines"].forEach((k) => SoundPad.Store.clearAutosave(k));
+    };
+  }
+
+  /** True peak (linear) → "−1.1 dBTP". */
+  const fmtTp = (tp) => (tp > 0 ? `${(20 * Math.log10(tp)).toFixed(1)} dBTP` : "−∞ dBTP");
 
   /** Render the whole song offline and download it as a .wav (mix, effects and master included). */
   async function exportWav() {
@@ -885,8 +1132,15 @@
     const fmt = exportFmt.value;
     exportBtn.disabled = true;
     const label = exportBtn.textContent;
+    await new Promise((r) => setTimeout(r, 0));
     exportBtn.textContent = "Rendering…";
     try {
+      if (fmt === "midi") {
+        const data = SoundPad.MidiFile.fromProject(project);
+        SoundPad.Export.download(new Blob([data], { type: "audio/midi" }), `${name}.mid`);
+        statusHint.textContent = `Exported "${name}.mid" — every track's notes (drums on channel 10), tempo and time signature`;
+        return;
+      }
       if (fmt === "stems") {
         const stems = await SoundPad.Export.stems(project, {
           bits: 24,
@@ -905,16 +1159,15 @@
         const r = await SoundPad.Export.mp3(project, { kbps: 320 });
         SoundPad.Export.download(r.blob, `${name}.mp3`);
         const m = Math.floor(r.seconds / 60), s = Math.round(r.seconds % 60);
-        statusHint.textContent = `Exported "${name}.mp3" (320 kbps) · ${m}:${String(s).padStart(2, "0")} · ${Number.isFinite(r.lufs) ? r.lufs.toFixed(1) + " LUFS" : "silent"} · ${(r.blob.size / 1048576).toFixed(1)} MB`;
+        statusHint.textContent = `Exported "${name}.mp3" (320 kbps) · ${m}:${String(s).padStart(2, "0")} · ${Number.isFinite(r.lufs) ? r.lufs.toFixed(1) + " LUFS" : "silent"} · true peak ${fmtTp(r.truePeak)} · ${(r.blob.size / 1048576).toFixed(1)} MB`;
         return;
       }
       const bits = fmt === "wav24" ? 24 : 16;
-      const { blob, seconds, peak, lufs } = await SoundPad.Export.wav(project, { bits });
+      const { blob, seconds, truePeak, lufs } = await SoundPad.Export.wav(project, { bits });
       SoundPad.Export.download(blob, `${name}.wav`);
       const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
-      const peakDb = peak > 0 ? (20 * Math.log10(peak)).toFixed(1) : "−∞";
       const lu = Number.isFinite(lufs) ? `${lufs.toFixed(1)} LUFS` : "silent";
-      statusHint.textContent = `Exported "${name}.wav" (${bits}-bit) · ${m}:${String(s).padStart(2, "0")} · ${lu} · peak ${peakDb} dBFS`;
+      statusHint.textContent = `Exported "${name}.wav" (${bits}-bit) · ${m}:${String(s).padStart(2, "0")} · ${lu} · true peak ${fmtTp(truePeak)}`;
     } catch (err) {
       statusHint.textContent = `Export failed: ${err.message || err}`;
       console.error(err);
@@ -927,7 +1180,12 @@
   async function loadSequence(id) {
     const rec = await SoundPad.Store.get(id);
     if (!rec) return;
-    // Loading the other kind switches mode; the project you had open there stays parked.
+    openRecord(rec, rec.id, rec.name);
+  }
+
+  /** Open a saved (or autosaved) record; the other kind switches mode — what you had open there stays parked. */
+  function openRecord(rec, seqId, name) {
+    SoundPad.SynthUser.register(Object.values(rec.userPresets || {}));   // the song's own sounds
     const kind = L.isLines(rec) ? "lines" : "patterns";
     if (kind !== mode) {
       showStopped();
@@ -937,8 +1195,10 @@
     }
     mountProject(kind === "lines" ? L.fromRecord(rec) : P.fromRecord(rec), kind !== mode ? (kind === "lines" ? LINES : "") : undefined);
     history.reset();          // a loaded song starts with a clean history
-    currentSeqId = rec.id;
-    seqNameInput.value = project.name;
+    currentSeqId = seqId;
+    seqNameInput.value = name || project.name;
+    markAutosaved();
+    buildAddMenu();
     renderLibrary();
   }
 
@@ -1028,12 +1288,15 @@
     showPosition(null);
   }
 
+  let lastInfo = null;
   function drawLoop() {
     requestAnimationFrame(drawLoop);
-    if (!engine.isPlaying) return;
+    if (!engine.isPlaying) { lastInfo = null; overview.tick(null); return; }
     const now = engine.ctx.currentTime;
     let item = null;
     while (engine.drawQueue.length && engine.drawQueue[0].time <= now) item = engine.drawQueue.shift();
+    if (item && item.info) lastInfo = item.info;
+    overview.tick(player.whole ? lastInfo : null);
     if (!item || !item.info) return;
     const { songStep, locals } = item.info;
     // Each editor lights up its own position (or nothing if its part isn't playing).
@@ -1107,13 +1370,44 @@
     checkpoint: () => history.check(),         // record an undo step after an async edit (imports…)
     midi: { note: (k, v) => midiNote(k, v), off: (k) => midiNoteOff(k) },
     finishTake,
+    importMidi: (file, trackId) => importMidi(file, trackId ? rtOf(trackId) : activeRt()),
+    autosaveNow: () => autosaveNow(),
+    save: () => saveCurrent(),
+    get overview() { return overview; },
     get tracks() { return rts; },
     player,
     engine,
   };
 
-  storeNoteEl.textContent = SoundPad.Store.backendLabel();
-  storeNoteEl.classList.toggle("warn", !SoundPad.Store.useServer);
+  function showStoreNote() {
+    storeNoteEl.textContent = SoundPad.Store.backendLabel();
+    storeNoteEl.classList.toggle("warn", !SoundPad.Store.useServer);
+    folderBtn.disabled = !SoundPad.Store.useServer;
+    folderBtn.title = SoundPad.Store.useServer
+      ? "Where songs, the parts library, your sounds, samples and the autosave are kept — pick any folder on this computer"
+      : "Start Sound Pad with start.bat to save files in a folder you choose";
+  }
+  showStoreNote();
+
+  /** Pick another storage folder (a path typed in — the browser can't hand out folder paths). */
+  folderBtn.addEventListener("click", async () => {
+    const cur = SoundPad.Store.folder || "";
+    const next = prompt(
+      "Storage folder — a full path on this computer, e.g. D:\\Music\\Sound Pad\n" +
+      "Songs, the parts library, your synth sounds, samples and the autosave go there (it's created if needed).\n" +
+      "Leave it empty for the app's own folder.", cur);
+    if (next === null || next.trim() === cur) return;
+    const copy = confirm("Copy your saved songs, parts, sounds and samples into the new folder too?\n(Nothing already there is overwritten.)");
+    try {
+      const st = await SoundPad.Store.setFolder(next.trim(), copy);
+      await Promise.all([SoundPad.Samples.scan(), SoundPad.SynthUser.load().catch(() => {})]);
+      showStoreNote();
+      renderLibrary();
+      statusHint.textContent = `Saving everything in ${st.folder} now${copy ? " (copied what you had)" : ""}`;
+    } catch (err) {
+      statusHint.textContent = `Couldn't use that folder: ${err.message || err}`;
+    }
+  });
   engine.setVolume(parseFloat(volumeInput.value));
   undoBtn.addEventListener("click", undo);
   redoBtn.addEventListener("click", redo);
@@ -1172,12 +1466,17 @@
   });
   if (!SoundPad.Midi.supported) midiBtn.disabled = true;
 
-  // The sample folders first (sampled kits, sampler presets, IRs), so songs that use them load right.
-  SoundPad.Samples.scan().then(() => {
+  // Where things are saved, your own sounds and the sample folders first (sampled kits,
+  // sampler presets, IRs), so songs that use them load right.
+  Promise.all([SoundPad.Store.settings(), SoundPad.SynthUser.load().catch(() => {}), SoundPad.Samples.scan()]).then(() => {
+    showStoreNote();
     SoundPad.Reference.restore();
     mountProject(P.create());
     history.reset();
+    markAutosaved();
+    buildAddMenu();
     renderLibrary();
     drawLoop();
+    offerRestore();
   });
 })();

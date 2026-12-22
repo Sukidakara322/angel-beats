@@ -65,6 +65,13 @@
         <span id="audioWarnText"></span>
         <button id="audioRestart" class="tbtn small">Restart audio</button>
       </div>
+      <div class="restore-bar hidden" id="restoreBar" role="status">
+        <span id="restoreText"></span>
+        <button id="restoreBtn" class="tbtn small save">Restore</button>
+        <button id="restoreDiscard" class="tbtn small">Discard</button>
+      </div>
+      <!-- The whole song at a glance: length, sections, playhead (built by SongOverview) -->
+      <div class="song-bar" id="songBar"></div>
     </section>
 
     <!-- Active track: its sound + its parts -->
@@ -86,6 +93,11 @@
           <button id="pbDup" class="tbtn small" title="Copy this part">Duplicate</button>
           <button id="pbRename" class="tbtn small">Rename</button>
           <button id="pbDelete" class="tbtn small danger">Delete</button>
+          <span class="pb-sep"></span>
+          <button id="pbToLib" class="tbtn small" title="Keep this part in your parts library — reuse it in any song">⤓ To library</button>
+          <button id="pbFromLib" class="tbtn small" title="Add a part from your library to this track (as a new part)">Library ▾</button>
+          <button id="pbMidiIn" class="tbtn small" title="Import a MIDI file: one track → a new part here; several → new tracks on the Song timeline">MIDI in</button>
+          <button id="pbMidiOut" class="tbtn small" title="Save this part as a MIDI file">MIDI out</button>
         </div>
       </div>
     </section>
@@ -114,11 +126,15 @@
             <option value="wav24">WAV 24-bit (mastering)</option>
             <option value="mp3">MP3 320 kbps (sharing)</option>
             <option value="stems">Stems — one WAV per track</option>
+            <option value="midi">MIDI file (.mid) — the notes</option>
           </select>
           <button id="exportBtn" class="tbtn" title="Render the whole song (with the mix and effects) to WAV">⬇ Export</button>
         </div>
       </div>
-      <p class="store-note" id="storeNote"><!-- set by app.js --></p>
+      <div class="store-row">
+        <p class="store-note" id="storeNote"><!-- set by app.js --></p>
+        <button id="folderBtn" class="tbtn small" title="Where songs, the parts library, your sounds, samples and the autosave are kept">📁 Storage folder…</button>
+      </div>
       <ul class="lib-list" id="libList"><!-- built by app.js --></ul>
     </section>
   </main>
@@ -158,6 +174,9 @@
   <script src="js/lines-view.js"></script>
   <script src="js/mixer-view.js"></script>
   <script src="js/store.js"></script>
+  <script src="js/midi-file.js"></script>
+  <script src="js/parts-library.js"></script>
+  <script src="js/song-overview.js"></script>
   <script src="js/history.js"></script>
   <script src="js/midi.js"></script>
   <script src="js/recorder.js"></script>

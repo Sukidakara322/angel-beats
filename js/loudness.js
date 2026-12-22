@@ -55,6 +55,45 @@ SoundPad.Loudness = {
   },
 
   /**
+   * True peak (linear) of an AudioBuffer: the highest point of the waveform
+   * including between the samples (4× oversampled, BS.1770 style — the same
+   * interpolation the master limiter uses). In dBTP: 20·log10(result).
+   */
+  truePeak(buffer, frames = buffer.length) {
+    const OS = 4, L = 8, taps = [];
+    for (let p = 1; p < OS; p++) {
+      const h = new Float32Array(2 * L);
+      let sum = 0;
+      for (let k = 0; k < 2 * L; k++) {
+        const x = k - L + 1 - p / OS;
+        h[k] = (Math.sin(Math.PI * x) / (Math.PI * x)) * (0.42 + 0.5 * Math.cos((Math.PI * x) / L) + 0.08 * Math.cos((2 * Math.PI * x) / L));
+        sum += h[k];
+      }
+      for (let k = 0; k < 2 * L; k++) h[k] /= sum;
+      taps.push(h);
+    }
+    let pk = 0;
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const d = buffer.getChannelData(c);
+      const n = Math.min(frames, d.length);
+      for (let i = 0; i < n; i++) {
+        const a = Math.abs(d[i]);
+        if (a > pk) pk = a;
+        // Between samples the curve can only top a peak near one: skip the quiet stretches.
+        if (a < pk * 0.5 && Math.abs(d[i + 1] || 0) < pk * 0.5) continue;
+        if (i < L - 1 || i + L >= n) continue;
+        for (const h of taps) {
+          let s = 0;
+          for (let k = 0; k < 2 * L; k++) s += h[k] * d[i - L + 1 + k];
+          if (s < 0) s = -s;
+          if (s > pk) pk = s;
+        }
+      }
+    }
+    return pk;
+  },
+
+  /**
    * Integrated loudness of an AudioBuffer (first `frames` frames):
    * 400 ms blocks every 100 ms, absolute gate −70 LUFS, relative gate −10 LU.
    * → { lufs, peakDb, lra? }

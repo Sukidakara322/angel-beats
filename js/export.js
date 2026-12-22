@@ -8,7 +8,7 @@
  * Mute / solo are respected (you export what you hear). The transport's
  * Volume slider is a monitor knob and is NOT part of the export.
  *
- *   const { blob, seconds, peak, lufs } = await SoundPad.Export.wav(project, { bits: 16 | 24 })
+ *   const { blob, seconds, peak, truePeak, lufs } = await SoundPad.Export.wav(project, { bits: 16 | 24 })
  *   const stems = await SoundPad.Export.stems(project)   // [{ name, blob }], one per track
  * ------------------------------------------------------------------ */
 window.SoundPad = window.SoundPad || {};
@@ -123,12 +123,13 @@ SoundPad.Export = {
     return peak;
   },
 
-  /** Render + encode the whole mix. → { blob, seconds, peak, lufs } */
+  /** Render + encode the whole mix. → { blob, seconds, peak, truePeak (linear), lufs } */
   async wav(project, { bits = 16 } = {}) {
     const { buffer, songEnd } = await this.render(project);
     const frames = this._endFrame(buffer, songEnd);
     const lufs = SoundPad.Loudness.integrated(buffer, frames).lufs;
-    return { blob: this.toWav(buffer, frames, bits), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), lufs };
+    const truePeak = SoundPad.Loudness.truePeak(buffer, frames);
+    return { blob: this.toWav(buffer, frames, bits), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), truePeak, lufs };
   },
 
   /**
@@ -191,12 +192,13 @@ SoundPad.Export = {
     return new Blob(out, { type: "audio/mpeg" });
   },
 
-  /** Render + encode the whole mix as MP3. → { blob, seconds, peak, lufs } */
+  /** Render + encode the whole mix as MP3. → { blob, seconds, peak, truePeak, lufs } */
   async mp3(project, { kbps = 320 } = {}) {
     const { buffer, songEnd } = await this.render(project);
     const frames = this._endFrame(buffer, songEnd);
     const lufs = SoundPad.Loudness.integrated(buffer, frames).lufs;
-    return { blob: await this.toMp3(buffer, frames, kbps), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), lufs };
+    const truePeak = SoundPad.Loudness.truePeak(buffer, frames);
+    return { blob: await this.toMp3(buffer, frames, kbps), seconds: frames / buffer.sampleRate, peak: this._peak(buffer, frames), truePeak, lufs };
   },
 
   /** Save a blob as a file (browser download). */

@@ -236,7 +236,7 @@ SoundPad.Lines = {
         pan: l.pan ?? 0,
         mute: !!l.mute,
         solo: !!l.solo,
-        fx: { ...P.TRACK_FX_DEFAULTS, ...(l.fx && typeof l.fx === "object" ? l.fx : {}) },
+        fx: P.cleanFx(l.fx),
         bus: l.bus || "",
         ...(type === "audio" ? { audio: P.cleanAudio(l.audio) } : {}),
         size: this.SIZES.includes(l.size) ? l.size : this.DEFAULT_SIZE,

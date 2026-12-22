@@ -15,16 +15,30 @@ window.SoundPad = window.SoundPad || {};
 
 /** The track-effects panel's controls (the sidechain list depends on the other tracks). */
 SoundPad.trackFxSchema = (project, track) => [
-  { group: "EQ", id: "lowCut", label: "Low cut", type: "range", min: 20, max: 500, step: 5, unit: "Hz" },
-  { group: "EQ", id: "eqLow", label: "Low", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
-  { group: "EQ", id: "eqMid", label: "Mid", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
-  { group: "EQ", id: "eqMidFreq", label: "Mid freq", type: "range", min: 200, max: 5000, step: 50, unit: "Hz" },
-  { group: "EQ", id: "eqHigh", label: "High", type: "range", min: -12, max: 12, step: 0.5, unit: "dB" },
+  { group: "EQ", id: "lowCut", label: "Low cut", type: "range", min: 20, max: 1000, step: 1, unit: "Hz", scale: "log" },
+  { group: "EQ", id: "eqLow", label: "Low shelf", type: "range", min: -15, max: 15, step: 0.5, unit: "dB" },
+  { group: "EQ", id: "eqLowFreq", label: "Low freq", type: "range", min: 40, max: 600, step: 1, unit: "Hz", scale: "log" },
+  { group: "EQ", id: "eqHigh", label: "High shelf", type: "range", min: -15, max: 15, step: 0.5, unit: "dB" },
+  { group: "EQ", id: "eqHighFreq", label: "High freq", type: "range", min: 1500, max: 16000, step: 10, unit: "Hz", scale: "log" },
+  { group: "EQ", id: "highCut", label: "High cut", type: "range", min: 1000, max: 20000, step: 10, unit: "Hz", scale: "log" },
+  { group: "EQ bands", id: "eqMid", label: "Band 1", type: "range", min: -15, max: 15, step: 0.5, unit: "dB" },
+  { group: "EQ bands", id: "eqMidFreq", label: "Freq 1", type: "range", min: 40, max: 16000, step: 1, unit: "Hz", scale: "log" },
+  { group: "EQ bands", id: "eqMidQ", label: "Q 1", type: "range", min: 0.2, max: 12, step: 0.1, unit: "" },
+  { group: "EQ bands", id: "eqMid2", label: "Band 2", type: "range", min: -15, max: 15, step: 0.5, unit: "dB" },
+  { group: "EQ bands", id: "eqMid2Freq", label: "Freq 2", type: "range", min: 40, max: 16000, step: 1, unit: "Hz", scale: "log" },
+  { group: "EQ bands", id: "eqMid2Q", label: "Q 2", type: "range", min: 0.2, max: 12, step: 0.1, unit: "" },
+  { group: "Compressor", id: "compThresh", label: "Threshold (0 = off)", type: "range", min: -50, max: 0, step: 0.5, unit: "dB" },
+  { group: "Compressor", id: "compRatio", label: "Ratio", type: "range", min: 1, max: 20, step: 0.1, unit: "ratio" },
+  { group: "Compressor", id: "compAttack", label: "Attack", type: "range", min: 0.1, max: 200, step: 0.1, unit: "ms", scale: "log" },
+  { group: "Compressor", id: "compRelease", label: "Release", type: "range", min: 10, max: 1000, step: 1, unit: "ms", scale: "log" },
+  { group: "Compressor", id: "compMakeup", label: "Make-up", type: "range", min: 0, max: 24, step: 0.5, unit: "dB" },
   { group: "Dynamics & width", id: "gate", label: "Gate (−80 = off)", type: "range", min: -80, max: -10, step: 1, unit: "dB" },
   { group: "Dynamics & width", id: "tAttack", label: "Transient attack", type: "range", min: -1, max: 1, step: 0.05, unit: "%" },
   { group: "Dynamics & width", id: "tSustain", label: "Transient sustain", type: "range", min: -1, max: 1, step: 0.05, unit: "%" },
   { group: "Dynamics & width", id: "drive", label: "Drive", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
-  { group: "Dynamics & width", id: "comp", label: "Compressor", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
+  { group: "Dynamics & width", id: "deEss", label: "De-esser", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
+  { group: "Dynamics & width", id: "deEssFreq", label: "De-ess freq", type: "range", min: 3000, max: 11000, step: 50, unit: "Hz", scale: "log" },
+  { group: "Dynamics & width", id: "width", label: "Stereo width", type: "range", min: 0, max: 2, step: 0.01, unit: "%" },
   { group: "Dynamics & width", id: "chorus", label: "Chorus", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Sends", id: "reverb", label: "Reverb", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
   { group: "Sends", id: "delay", label: "Delay", type: "range", min: 0, max: 1, step: 0.01, unit: "%" },
@@ -45,7 +59,7 @@ SoundPad.trackFxSchema = (project, track) => [
 /** A group bus's effects: the track chain without sidechain / performance / output. */
 SoundPad.busFxSchema = (project, bus) =>
   SoundPad.trackFxSchema(project, { ...bus, type: "drums" })
-    .filter((s) => ["EQ", "Dynamics & width", "Sends"].includes(s.group));
+    .filter((s) => ["EQ", "EQ bands", "Compressor", "Dynamics & width", "Sends"].includes(s.group));
 
 SoundPad.MixerView = class MixerView {
   /**
@@ -279,8 +293,10 @@ SoundPad.MixerView = class MixerView {
     const f = { ...this.P.TRACK_FX_DEFAULTS, ...track.fx };
     const sc = f.duckSource && this.P.track(this.project, f.duckSource);
     const badges = [
-      ["EQ", f.lowCut > 20 || f.eqLow || f.eqMid || f.eqHigh, "EQ / low cut"],
-      ["CMP", f.comp > 0, "Compressor"],
+      ["EQ", f.lowCut > 20 || f.highCut < 20000 || f.eqLow || f.eqMid || f.eqMid2 || f.eqHigh, "EQ / low cut / high cut"],
+      ["CMP", f.compThresh < 0, `Compressor${f.compThresh < 0 ? ` ${f.compThresh} dB, ${f.compRatio}:1` : ""}`],
+      ["DS", f.deEss > 0, "De-esser"],
+      ["WID", (f.width ?? 1) !== 1, `Stereo width ${Math.round((f.width ?? 1) * 100)}%`],
       ["CHO", f.chorus > 0, "Chorus"],
       ["REV", f.reverb > 0, `Reverb send ${Math.round(f.reverb * 100)}%`],
       ["DLY", f.delay > 0, `Delay send ${Math.round(f.delay * 100)}%`],
@@ -333,13 +349,23 @@ SoundPad.MixerView = class MixerView {
       const BUS = {
         reverb: {
           title: "Reverb (shared)",
-          ids: ["reverbIr", "reverbSize"],
-          schema: () => [
-            { group: "Reverb", id: "reverbIr", label: "Room", type: "dropdown",
-              options: [["", "Synthetic room"], ...SoundPad.Samples.reverbIRs().map((f) => [f, SoundPad.Samples.label(f)])] },
-            // A recorded room has its own length: the size slider is only for the synthetic one.
-            ...(this.project.mix.reverbIr ? [] : [{ group: "Reverb", id: "reverbSize", label: "Room size", type: "range", min: 0.4, max: 6, step: 0.1, unit: "s" }]),
-          ],
+          ids: ["reverbIr", "reverbSize", "reverbDamp", "reverbPre", "reverbLowCut", "reverbHighCut"],
+          schema: () => {
+            const ir = this.project.mix.reverbIr || "", algo = /^algo:/.test(ir);
+            return [
+              { group: "Reverb", id: "reverbIr", label: "Room", type: "dropdown",
+                options: [["", "Synthetic room"],
+                  // (needs AudioWorklets — any page served by start.bat has them)
+                  ...(window.AudioWorkletNode && location.protocol !== "file:" ? Object.entries(SoundPad.FxBuses.ALGO).map(([k, a]) => ["algo:" + k, a.label]) : []),
+                  ...SoundPad.Samples.reverbIRs().map((f) => [f, SoundPad.Samples.label(f)])] },
+              // A recorded room has its own length: the decay slider is for the synthetic / algorithmic ones.
+              ...(ir && !algo ? [] : [{ group: "Reverb", id: "reverbSize", label: algo ? "Decay" : "Room size", type: "range", min: 0.4, max: 8, step: 0.1, unit: "s" }]),
+              ...(algo ? [{ group: "Reverb", id: "reverbDamp", label: "Damping", type: "range", min: 0, max: 0.95, step: 0.01, unit: "%" }] : []),
+              { group: "Tone", id: "reverbPre", label: "Pre-delay", type: "range", min: 0, max: 150, step: 1, unit: "ms" },
+              { group: "Tone", id: "reverbLowCut", label: "Low cut", type: "range", min: 20, max: 1000, step: 1, unit: "Hz", scale: "log" },
+              { group: "Tone", id: "reverbHighCut", label: "High cut", type: "range", min: 1500, max: 20000, step: 10, unit: "Hz", scale: "log" },
+            ];
+          },
         },
         delay: {
           title: "Delay (shared, synced to the tempo)",
@@ -469,10 +495,13 @@ SoundPad.MixerView = class MixerView {
       <div class="mx-loud-row">
         <div><span class="mx-loud-v" data-l="shortTerm">—</span><em>LUFS short-term</em></div>
         <div><span class="mx-loud-v" data-l="integrated">—</span><em>LUFS integrated (since ▶)</em></div>
-        <div><span class="mx-loud-v" data-l="gr">0.0</span><em>dB limiting</em></div>
+        <div><span class="mx-loud-v" data-l="gr">0.0</span><em>dB limiting (avg 3 s)</em></div>
+        <div><span class="mx-loud-v" data-l="tp">—</span><em>dBTP true peak (max since ▶)</em></div>
       </div>
       <p>Every track and both effect returns add up here → <b>Glue</b> (a gentle bus compressor that makes the mix sit together)
-        → <b>Loudness</b> (how hard the mix is pushed into the limiter) → a look-ahead limiter that holds every peak at −1 dBFS.
+        → <b>Loudness</b> (how hard the mix is pushed into the limiter) → a look-ahead <b>true-peak</b> limiter that keeps the
+        waveform — also between the samples — under −1 dBTP, as Spotify / Apple Music ask (so encoding to Ogg / AAC can't clip).
+        At 0 dB faders and 0 dB Loudness a typical mix lands near −14 LUFS with the limiter barely working: push Loudness to go louder.
         Targets: about <b>−14 LUFS</b> for streaming, <b>−10…−8</b> for a loud rock / metal master. If the limiting goes past
         ~6 dB a lot, the mix starts to flatten and pump — pull Loudness back or tame the loudest track instead.
         The Master fader and these controls are part of the WAV export; the transport's Volume slider is not.</p>`;
@@ -580,9 +609,11 @@ SoundPad.MixerView = class MixerView {
     const fmt = (v) => (Number.isFinite(v) ? v.toFixed(1) : "—");
     this.loudEls.shortTerm.textContent = fmt(r.shortTerm);
     this.loudEls.integrated.textContent = fmt(r.integrated);
-    const gr = -20 * Math.log10(Math.max(1e-4, this.engine.gainReduction || 1));
+    const gr = this.engine.isPlaying ? this.engine.limitingDb() : 0;
     this.loudEls.gr.textContent = gr.toFixed(1);
-    this.loudEls.gr.classList.toggle("hot", gr > 6);
+    this.loudEls.gr.classList.toggle("hot", gr > 3);
+    const tp = this.engine.truePeakMax;
+    this.loudEls.tp.textContent = tp > 0 ? (20 * Math.log10(tp)).toFixed(1) : "—";
   }
 
   // --- Meters ----------------------------------------------------------
