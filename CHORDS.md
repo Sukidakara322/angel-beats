@@ -345,10 +345,13 @@ The techniques are in the **Technique** selector (piano roll) or the selection b
 | / before a note | slide into it | **Slide in** |
 | \\ after a note | slide off it | **Slide out** |
 | h, p (or a curve between two notes) | hammer-on, pull-off | place both notes, the second one softer (Velocity) |
-| (5) or a tie | the note is held, not hit again | make the first note longer instead |
+| (5), held (tie) | the note keeps sounding, not hit again; often a curve joins it to the note before | make the first note longer, place nothing here |
+| (5), ghost note | hit again, but very softly | place it, then drag its Velocity down to about a third |
 | x | muted hit | a 1-column note with **PM** |
 | <12> | natural harmonic at fret 12 | the open string's note, 12 rows up |
 | three strokes on the stem | tremolo picking | the same note in every column, 1 long |
+
+**Which kind of (5) is it?** Listen to that spot slowed down: no new hit = held, a quiet hit = ghost note. Its columns count either way.
 
 ### Worked example
 One bar in standard tuning, written from the low E string up:
