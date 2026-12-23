@@ -176,6 +176,8 @@ cells to place hits (drag to paint), velocity strip below. The part's length fol
 content; drag the ▼ marker on the ruler to make it longer, double-click the ruler for auto
 length. Hits placed in the shaded bar extend the part.
 
+Which notes make which chord, with examples for every sound: [CHORDS.md](CHORDS.md).
+
 **Piano roll** (synth, guitar, bass, sampler): a playable keyboard row (or the computer
 keys, **Oct − / Oct +**) and the roll: click to add, drag to set length, drag to move, drag the
 end to resize, right-click to delete. **Technique** (guitar / bass / sampler): pick one, then
