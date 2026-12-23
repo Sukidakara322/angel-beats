@@ -1149,18 +1149,19 @@
   async function previewLibraryPart(lib) {
     await engine.init();
     const drums = lib.kind === "drums";
-    let inst = null;
+    let inst = null, type;
     const rt = isLines() ? linesView && linesView.selectedRow && linesView.selectedRow.rt : activeRt();
-    if (rt && rt.track.type !== "audio" && (rt.track.type === "drums") === drums) inst = rt.instrument;
+    if (rt && rt.track.type !== "audio" && (rt.track.type === "drums") === drums) { inst = rt.instrument; type = rt.track.type; }
     if (!inst) {
-      const type = drums ? "drums" : lib.type && lib.type !== "drums" && lib.type !== "audio" ? lib.type : "synth";
+      type = drums ? "drums" : lib.type && lib.type !== "drums" && lib.type !== "audio" ? lib.type : "synth";
       const preset = drums ? "hard" : lib.preset || "saw-lead";
       const key = `${type}|${preset}`;
       if (!previewInsts.has(key)) previewInsts.set(key, SoundPad.Instruments.get(type).create(engine, null, preset, {}));
       inst = previewInsts.get(key);
     }
     const sps = engine.secondsPerStep(), t0 = engine.ctx.currentTime + 0.05;
-    lib.notes.filter((n) => n.step < 64).forEach((n) => inst.trigger(n.key, t0 + n.step * sps, Math.max(0.05, n.len * sps * 0.95), n.vel ?? SoundPad.DEFAULT_VEL, n.art));
+    SoundPad.Slides.flat(lib.notes.filter((n) => n.step < 64), sps, type)
+      .forEach(({ note: n, art, dur }) => inst.trigger(n.key, t0 + n.step * sps, Math.max(0.05, dur), n.vel ?? SoundPad.DEFAULT_VEL, art));
   }
 
   function exportPartMidi(rt) {

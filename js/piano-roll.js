@@ -361,7 +361,10 @@ SoundPad.PianoRollView = class PianoRollView {
       const on = !SoundPad.hasArt(hit.art, this.artTool);
       const a = SoundPad.setArt(hit.art, this.artTool, on);
       if (a) hit.art = a; else delete hit.art;
-      if (on) this.engine.init().then(() => this.synth.trigger(hit.key, this.engine.ctx.currentTime + 0.02, Math.max(0.3, hit.len * this.engine.secondsPerStep()), hit.vel, hit.art));
+      if (on) {
+        const sps = this.engine.secondsPerStep(), v = SoundPad.Slides.voice(this.part.notes, hit, { after: (s) => s * sps });
+        this.engine.init().then(() => this.synth.trigger(hit.key, this.engine.ctx.currentTime + 0.02, v ? v.dur : Math.max(0.3, hit.len * sps), hit.vel, v ? v.art : hit.art));
+      }
       this._changed();
       return;
     }

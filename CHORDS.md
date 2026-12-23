@@ -342,7 +342,9 @@ The techniques are in the **Technique** selector (piano roll) or the selection b
 | let ring | strings keep sounding | make each note longer, up to where that string is played again |
 | b, curved arrow (½ / full) | bend | **Bend ½** or **Bend 1** |
 | ~~~ | vibrato | **Vibrato** |
-| / before a note | slide into it | **Slide in** |
+| / or \\ between two numbers, with a curve | hit once, slide to the second | place both, the first ending where the second starts; **Slide to next** on the **first** |
+| / or \\ between two numbers, no curve | slide, then hit the second too | place both; **Slide in** on the second (sliding up only) |
+| / before a single note | slide into it | **Slide in** |
 | \\ after a note | slide off it | **Slide out** |
 | h, p (or a curve between two notes) | hammer-on, pull-off | place both notes, the second one softer (Velocity) |
 | (5), held (tie) | the note keeps sounding, not hit again; often a curve joins it to the note before | make the first note longer, place nothing here |

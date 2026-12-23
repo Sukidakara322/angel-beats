@@ -192,7 +192,8 @@ SoundPad.Guitar = class Guitar {
     src.connect(g).connect(this._ampIn());
     SoundPad.Perform.articulate(ctx, src, time, Math.max(0.04, dur), art);
     src.start(time);
-    src.stop(Math.min(time + buffer.duration, end + 0.25));
+    // (After a slide down the string plays slower, so its buffer lasts longer.)
+    src.stop(art && art.path ? end + 0.25 : Math.min(time + buffer.duration, end + 0.25));
     const voice = { src, gain: g };
     this.voices.set(midi, voice);
     src.onended = () => { if (this.voices.get(midi) === voice) this.voices.delete(midi); };

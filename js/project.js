@@ -616,6 +616,7 @@ SoundPad.Project = {
       if (a.vib) art.vib = true;
       if (a.bend === 1 || a.bend === 2) art.bend = a.bend;
       if (a.slide === "in" || a.slide === "out") art.slide = a.slide;
+      if (a.glide) art.glide = true;
       if (Object.keys(art).length) note.art = art;
     }
     return note;

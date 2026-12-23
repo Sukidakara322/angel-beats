@@ -1684,8 +1684,12 @@ SoundPad.LinesView = class LinesView {
     this._edited(row, true);
     this._renderSel();
     if (on) {
-      const n = notes[0];
-      this.engine.init().then(() => row.rt.instrument.trigger(n.key, this.engine.ctx.currentTime + 0.02, Math.max(0.3, n.len * this.engine.secondsPerStep()), n.vel, n.art));
+      const n = notes[0], sps = this.engine.secondsPerStep();
+      const v = SoundPad.Slides.voice(row.rt.track.notes, n, { after: (s) => s * sps });
+      if (id === "glide" && !notes.some((x) => SoundPad.Slides.next(row.rt.track.notes, x))) {
+        this.statusEl.textContent = "Slide to next: no note starts where this one ends — it plays normally until there is one";
+      }
+      this.engine.init().then(() => row.rt.instrument.trigger(n.key, this.engine.ctx.currentTime + 0.02, v ? v.dur : Math.max(0.3, n.len * sps), n.vel, v ? v.art : n.art));
     }
     return true;
   }

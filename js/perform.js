@@ -49,6 +49,8 @@ SoundPad.Perform = {
  *   vib: true         finger vibrato, fading in
  *   slide: "in"       slide into the note from 3 semitones below
  *   slide: "out"      slide down off the end of the note (an octave drop feel)
+ *   glide: true       slide to the next note without hitting it (js/slides.js; the
+ *                     Player adds `path`, the pitches to move to — never saved)
  */
 SoundPad.ARTICULATIONS = [
   { id: "pm", label: "PM", title: "Palm mute — short, chunky (metal chugs)", mark: "PM" },
@@ -57,6 +59,7 @@ SoundPad.ARTICULATIONS = [
   { id: "vib", label: "Vibrato", title: "Finger vibrato that fades in", mark: "~" },
   { id: "slideIn", label: "Slide in", title: "Slide into the note from below", mark: "⟋" },
   { id: "slideOut", label: "Slide out", title: "Slide down off the end of the note", mark: "⟍" },
+  { id: "glide", label: "Slide to next", title: "Hit once, then slide to the note / chord that starts where this one ends (it isn't hit again)", mark: "→" },
 ];
 
 /** Does `art` have the articulation `id` (as listed above)? */
@@ -68,6 +71,7 @@ SoundPad.hasArt = (art, id) => {
   if (id === "bend2") return art.bend === 2;
   if (id === "slideIn") return art.slide === "in";
   if (id === "slideOut") return art.slide === "out";
+  if (id === "glide") return !!art.glide;
   return false;
 };
 
@@ -78,6 +82,10 @@ SoundPad.setArt = (art, id, on) => {
   if (id === "vib") on ? (a.vib = true) : delete a.vib;
   if (id === "bend1" || id === "bend2") on ? (a.bend = id === "bend1" ? 1 : 2) : delete a.bend;
   if (id === "slideIn" || id === "slideOut") on ? (a.slide = id === "slideIn" ? "in" : "out") : delete a.slide;
+  if (id === "glide") on ? (a.glide = true) : delete a.glide;
+  // Both say how the note ends: only the latest one counts.
+  if (on && id === "glide" && a.slide === "out") delete a.slide;
+  if (on && id === "slideOut") delete a.glide;
   return Object.keys(a).length ? a : null;
 };
 
@@ -92,6 +100,8 @@ SoundPad.artMarks = (art) =>
 SoundPad.Perform.articulate = (ctx, src, time, dur, art, rate = 1) => {
   if (!art) return;
   const pr = src.playbackRate, semis = (n) => Math.pow(2, n / 12);
+  const total = dur;
+  if (art.path) dur = art.path[0].at;            // the first note's own techniques end where the slide goes on
   pr.setValueAtTime(rate, time);
   let top = rate;
   if (art.slide === "in") {
@@ -104,21 +114,25 @@ SoundPad.Perform.articulate = (ctx, src, time, dur, art, rate = 1) => {
     pr.setValueAtTime(rate, t0);
     pr.exponentialRampToValueAtTime(top, t1);
   }
-  if (art.slide === "out") {
+  if (art.path) SoundPad.Slides.glide(ctx, src, time, total, art, rate, top);
+  else if (art.slide === "out") {
     const t0 = time + Math.max(Math.min(0.12, dur * 0.5), dur - 0.18);
     pr.setValueAtTime(top, t0);
     pr.exponentialRampToValueAtTime(top * semis(-7), time + Math.max(dur, 0.05) + 0.02);
   }
-  if (art.vib) {
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 5.6;
-    const depth = ctx.createGain();
-    depth.gain.setValueAtTime(0, time);
-    depth.gain.linearRampToValueAtTime(art.bend ? 32 : 24, time + Math.min(0.4, Math.max(0.05, dur * 0.5)));
-    lfo.connect(depth).connect(src.detune);
-    lfo.start(time);
-    lfo.stop(time + dur + 0.4);
-  }
+  if (art.vib) SoundPad.Perform.vibrato(ctx, src, time, dur, art.bend ? 32 : 24);
+};
+
+/** Finger vibrato on a source, fading in to `cents`. */
+SoundPad.Perform.vibrato = (ctx, src, time, dur, cents) => {
+  const lfo = ctx.createOscillator();
+  lfo.frequency.value = 5.6;
+  const depth = ctx.createGain();
+  depth.gain.setValueAtTime(0, time);
+  depth.gain.linearRampToValueAtTime(cents, time + Math.min(0.4, Math.max(0.05, dur * 0.5)));
+  lfo.connect(depth).connect(src.detune);
+  lfo.start(time);
+  lfo.stop(time + dur + 0.4);
 };
 
 /** The instrument for a track — double-tracked if its type allows it. */

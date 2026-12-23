@@ -120,6 +120,7 @@ Also fixed on the way: Web Audio gives low / high-pass Q in dB — the master **
 | ✅ | Group buses (Drum bus, Guitar bus) with their own chain | Mixer → + Bus; a track's Output → Send to; bus = fader, pan, mute, EQ, drive, comp, chorus, sends |
 | ✅ | More inserts | Per track / bus: drive, gate, transient shaper (attack / sustain). Master: multiband compressor (3 bands) |
 | ✅ | Per-note articulations: palm mute, bend ½ / 1, vibrato, slide in / out | Lines selection bar (P = palm mute); guitar, bass and sampler; measured: bends land exactly on +1 / +2 semitones |
+| ✅ | Slide to next (2026-12-23) | One hit, then the note / chord slides to the next one, any distance, chains too (guitar, bass, sampler). Songs without it send exactly the same audio instructions as before |
 | ✅ | Articulations in the Patterns piano roll | Technique selector: click notes to switch it on / off |
 
 ## Stage 4 — Arrangement

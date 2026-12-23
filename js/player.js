@@ -28,6 +28,7 @@ SoundPad.Player = class Player {
     this.tracks = [];      // [{ track, instrument }]
     this.mode = "pattern";
     this.trackId = null;   // pattern mode: the track whose open part plays
+    this._held = new Map(); // notes a sounding slide moves to → when: they aren't hit (js/slides.js)
     this.range = null;     // song mode: fixed { start, end } (WAV export) instead of loop / song end
   }
 
@@ -123,6 +124,7 @@ SoundPad.Player = class Player {
     const song = this.mode === "song", lines = this.mode === "lines";
     const range = this.whole ? this._range() : null;
     const songStep = this.whole ? range.start + step : -1;
+    this._songPos = songStep;
     const sps = this.engine.stepDuration(step);
     const anySolo = p.tracks.some((t) => t.solo);
     const locals = {};
@@ -206,6 +208,18 @@ SoundPad.Player = class Player {
     const onGrid = Math.abs(frac) < 1e-6;
     const swung = onGrid && local % 2 === 1 ? R.swingDelay(p.swing, sps) : 0;
     const t0 = time + frac * sps + swung;
+    // Slide to next: notes a slide arrives at are already sounding; marked ones get their way.
+    if (this._held.size) {
+      starts = starts.filter((n) => {
+        const at = this._held.get(n);
+        this._held.delete(n);
+        return at === undefined || Math.abs(at - t0) > sps * 0.75;     // (left over from before a stop / jump: hit it)
+      });
+      if (!starts.length) return;
+    }
+    const slides = starts.some(SoundPad.Slides.marked) ? this._slides(rt, part, starts, { local, room: room - frac, sps, swung, t0 }) : null;
+    const artOf = (n) => (slides && slides.has(n) ? slides.get(n).art : n.art);
+    const durOf = (n) => (slides && slides.has(n) ? slides.get(n).dur : gate(n));
     const kick = track.type !== "drums" || starts.some((n) => n.key === "kick");
     if (!audible) {
       if (this.duckFromMuted && duckers.length && kick) {
@@ -225,12 +239,12 @@ SoundPad.Player = class Player {
         // Instruments that care (guitar strums) get the whole chord at once.
         first = at(starts[0]);
         const scale = first.vel / (starts[0].vel || SoundPad.DEFAULT_VEL);
-        instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: gate(n), vel: Math.min(1, n.vel * scale), art: n.art })), first.t);
+        instrument.triggerChord(starts.map((n) => ({ key: n.key, dur: durOf(n), vel: Math.min(1, n.vel * scale), art: artOf(n) })), first.t);
       } else {
         for (const n of starts) {
           const a = at(n);
           if (!first) first = a;
-          instrument.trigger(n.key, a.t, gate(n), a.vel, n.art);
+          instrument.trigger(n.key, a.t, durOf(n), a.vel, artOf(n));
         }
       }
       // Sidechain: this track just played → duck the tracks keyed to it (a drum track: kicks only).
@@ -244,6 +258,29 @@ SoundPad.Player = class Player {
       this.engine._report("error", `${where}: ${err.message || err} (note ${n.key} at step ${n.step}, len ${n.len}, vel ${n.vel})`,
         `error:${track.id}:${err.message}`);
     }
+  }
+
+  /** The marked notes of a group → Map(note → { art, dur }); the notes they slide to are remembered as held. */
+  _slides(rt, part, starts, { local, room, sps, swung, t0 }) {
+    const p = this.project, S = SoundPad.Slides, T = SoundPad.Tempo;
+    if (!S.TYPES.has(rt.track.type)) return null;
+    const pos = starts[0].step;
+    const from = this.whole ? this._songPos + (pos - local) : 0;
+    const secs = (steps) => (this.whole && T.changes(p) ? T.timeBetween(p, from, from + steps) : steps * sps);
+    const swing = (step) => {
+      const s = Math.round(step * 6) / 6;
+      return Number.isInteger(s) && s % 2 === 1 ? SoundPad.Perform.swingDelay(p.swing, sps) : 0;
+    };
+    const out = new Map();
+    for (const n of starts) {
+      if (!S.marked(n)) continue;
+      // `anchor` = the note whose swing counts (a note's end moves with its start).
+      const v = S.voice(part.notes, n, { room, tail: sps * 0.05, after: (steps, anchor = steps) => secs(steps) + swing(pos + anchor) - swung });
+      if (!v) continue;
+      v.held.forEach((h) => this._held.set(h.note, t0 + h.at));
+      out.set(n, v);
+    }
+    return out;
   }
 
   /**

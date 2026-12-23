@@ -344,7 +344,8 @@ the mix is pushed) → **true-peak limiter** (ceiling −1.2 dBTP) → output.
 - **Double-track** (guitar, bass, synth): a second, independent take panned against the
   first — the classic metal / grunge rhythm wall.
 - **Playing techniques** (guitar, bass, sampler) per note: **palm mute** (P in Lines), bend
-  ½ / 1, vibrato, slide in, slide out. Lines: select notes → selection bar or right-click →
+  ½ / 1, vibrato, slide in, slide out, **slide to next** (hit once, the ringing note or chord
+  slides to the one that starts where it ends, which isn't hit again). Lines: select notes → selection bar or right-click →
   Technique. Piano roll: the Technique selector, then click notes.
 
 ---
@@ -523,7 +524,7 @@ second, separate instance — used for testing on another `PORT`).
 |---|---|
 | App shell, focus, dock, file menu | `app.js`, `ui.js` (UI size, menus, dialogs, toasts, splitters, help), `browser.js`, `tab-helper.js` (tab → notes), `templates.js`, `song-overview.js` |
 | Audio core | `engine.js` (context, scheduler, master chain), `limiter-worklet.js` (true-peak limiter), `dynamics-worklet.js` (gate / transients), `reverb-worklet.js`, `mix.js` (channel strip, buses, FX returns), `loudness.js` |
-| Instruments | `instruments.js` (registry), `synth.js`, `drums.js`, `guitar.js`, `bass-guitar.js`, `sampler.js`, `audio-track.js`, `perform.js` (humanize, swing, double-tracking, techniques) |
+| Instruments | `instruments.js` (registry), `synth.js`, `drums.js`, `guitar.js`, `bass-guitar.js`, `sampler.js`, `audio-track.js`, `perform.js` (humanize, swing, double-tracking, techniques), `slides.js` (slide to next) |
 | Songs | `project.js` (Patterns model), `lines.js` (Lines model), `arrange.js`, `automation.js`, `timing.js` (meter + tempo map), `player.js`, `history.js` |
 | Views | `lines-view.js`, `song-view.js`, `piano-roll.js`, `drum-view.js`, `audio-view.js`, `mixer-view.js`, `param-panel.js`, `graphs.js`, `velocity-lane.js`, `automation-lane.js`, `length-ruler.js` |
 | I/O | `store.js` (server / local folder / browser), `local-folder.js` (File System Access), `samples.js`, `export.js`, `midi.js` (Web MIDI), `midi-file.js`, `recorder.js` + `recorder-worklet.js`, `reference.js`, `parts-library.js` |
