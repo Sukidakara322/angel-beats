@@ -11,12 +11,31 @@ What decides "production quality", in order of impact:
 3. **Mix.** Automation, buses, glue compression, a loud and clean master at a target loudness. → Stage 3–4
 4. **Workflow.** Undo, fast editing and arranging, so a whole song is practical to finish. → Stages 1, 5
 
-Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-22
+Status legend: ✅ done · 🟡 partly · ⬜ not started — last updated 2026-12-23 (Stage 8: built, not published yet)
 
 **Stages 1–7 are built.** Known limits: one time signature per song; the Patterns piano roll
 edits on a 1/16 grid (Lines has triplets / 1/32); recorded takes are placed linearly (a take recorded
 across a loop wrap just runs on past the loop end); a part is at most 32 bars (a longer MIDI file
 imported into a part is cut there — import it in Lines mode instead).
+
+## Stage 8 — works without installation (GitHub Pages) — built 2026-12-23, publishing is left
+Goal: open **https://sukidakara322.github.io/angel-beats/** (GitHub Pages, repo `Sukidakara322/angel-beats`)
+and have a fully working app — no Node, no `start.bat`. Pages only serves files, so everything
+`server.js` does today needs a browser-side replacement. With `start.bat` nothing changes.
+
+Before this stage, on Pages the audio worked fully (https → worklets, true-peak limiter, algorithmic reverb), but
+**saving broke** (the app assumed a server on any http(s) page). Decision 2026-12-23: songs live in **one folder
+the user picks**, not in browser storage; put it in OneDrive / Google Drive to have it on several computers.
+
+| | Item | Notes |
+|---|---|---|
+| ✅ | **Detect "no server" mode** | `Store.init()` probes `api/settings`: server, or "local" (a folder in the browser). All URLs are relative now |
+| ✅ | **Browser storage (IndexedDB): only a safety net** | Which folder was picked + a copy of unsaved work, about a second behind the last edit. Songs aren't stored in the browser |
+| ✅ | **A real folder on your computer (Chrome / Edge)** | `js/local-folder.js`, same layout as the server's storage folder. Picking a folder with other files in it creates one "Sound Pad" folder there. Remembered per browser (Reconnect bar when the browser wants a new OK), change folder with copying, "Replace it / Keep both" when the song was changed elsewhere. Other browsers: Save downloads the song file |
+| ✅ | **Samples without the server** | Imports and recorded takes go into the folder's `samples/`; a take that can't be stored is downloaded instead of lost |
+| ✅ | **Export / import a song file** | File ▾ → Download song file / Open song file… (samples and recordings aren't inside) |
+| ⬜ | **Publish** | Repo Settings → Pages → Deploy from a branch → `main` / root. A free account needs the repo **public** (the committed `storage/*.json` songs become visible, and the whole git history with them: deleted songs, commit e-mail addresses — or publish from a separate clean repo) |
+| 🟡 | **Test** | Done: static server under `/angel-beats/` + headless Chrome, with the browser's private file system standing in for the picked folder; server mode re-checked. Left: the real Windows folder dialog and permission prompt by hand, then the real Pages URL |
 
 ## Stage 7 — A comfortable workspace (2026-12-22)
 The app is laid out like a DAW and always fills the window — nothing to scroll to find Play,

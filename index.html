@@ -58,6 +58,11 @@
     <!-- ===== The whole song at a glance (SongOverview) + notices ===== -->
     <div class="songbar-row">
       <div class="song-bar" id="songBar"></div>
+      <div class="restore-bar hidden" id="folderBar" role="status">
+        <span id="folderBarText"></span>
+        <button id="folderReconnect" class="tbtn small save">Reconnect</button>
+        <button id="folderOther" class="tbtn small">Choose another…</button>
+      </div>
       <div class="restore-bar hidden" id="restoreBar" role="status">
         <span id="restoreText"></span>
         <button id="restoreBtn" class="tbtn small save">Restore</button>
@@ -176,6 +181,7 @@
   <script src="js/song-view.js"></script>
   <script src="js/lines-view.js"></script>
   <script src="js/mixer-view.js"></script>
+  <script src="js/local-folder.js"></script>
   <script src="js/store.js"></script>
   <script src="js/midi-file.js"></script>
   <script src="js/parts-library.js"></script>

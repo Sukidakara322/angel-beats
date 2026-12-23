@@ -41,7 +41,8 @@ first target and any genre after that. What has been built, stage by stage, and 
 3. Leave the black server window open while you work.
 
 Running through `start.bat` matters: songs, samples and your own sounds are then saved as real
-files on disk (see [§13](#13-saving-the-storage-folder-autosave-parts-library)). Opening
+files on disk (see [§13](#13-saving-the-storage-folder-autosave-parts-library)). The app also works as
+a plain web page without the server: in Chrome or Edge it saves into a folder you pick. Opening
 `index.html` directly works too, but then everything is kept only in the browser's storage and
 samples, the algorithmic reverb and true-peak limiting are not available.
 
@@ -404,8 +405,17 @@ samples/
   computer, e.g. `D:\Music\Sound Pad` — optionally copying what you already have. It holds
   `songs/`, `samples/`, `parts/` (the library), `presets.json` (My sounds) and `autosave/`.
   By default everything stays next to the app (`storage/`, `samples/`, …).
+- **Without `start.bat` (as a web page, Chrome / Edge)**: the first Save asks you to pick a folder.
+  Everything stays inside it, in the same layout as above, so `start.bat` can use the same folder. If
+  it already has other files in it, a `Sound Pad` folder is created there. Each browser on each
+  computer remembers its own folder; when the browser wants your OK again, press **Reconnect**.
+  For several computers, pick a folder that OneDrive / Google Drive / Dropbox syncs. If a song
+  was changed elsewhere since you opened it, Save asks: *Replace it* or *Keep both*.
+- **Song files**: File ▾ → *Download song file* / *Open song file…* moves one song by hand
+  (recordings and samples aren't inside). In browsers without folder support, Save does this.
 - **Autosave**: the open song is saved every 8 seconds (and when the page closes) into the
-  storage folder. Next time, a bar offers **Restore / Discard**.
+  storage folder. Next time, a bar offers **Restore / Discard**. As a web page, the browser also
+  keeps a copy of unsaved work about a second behind you.
 - **Parts library** — riffs, beats and melodies to reuse in any song. *Save*: right-click a part
   chip / a selection / a line → Save to the library, or Browser → **Parts** → *⤓ Save*.
   *Use*: Browser → Parts → **▶** hear it with the open track's sound → **Insert** (Patterns: a
@@ -490,6 +500,7 @@ tracks start balanced.
 |---|---|
 | No sound at all | Click anywhere first (browsers start audio only after a click). If a red bar says the device stalled / the signal is invalid, press **Restart audio** (the song is untouched). |
 | "Saving to browser storage" | You opened `index.html` directly — start with `start.bat` to save files in a folder. |
+| "Your folder isn't connected" | Press **Reconnect** and allow access. If the folder was moved or renamed: **Choose another…** and pick it again. |
 | New samples don't show | Reload the page (folders are read when it loads); check the file names (§12). |
 | A change to the app doesn't show | Reload; for `server.js` changes, close and restart `start.bat`. |
 | The mix sounds squashed, ⚠ Limiter is red | Pull the loudest faders or Master → Loudness down. |
@@ -513,7 +524,7 @@ second, separate instance — used for testing on another `PORT`).
 | Instruments | `instruments.js` (registry), `synth.js`, `drums.js`, `guitar.js`, `bass-guitar.js`, `sampler.js`, `audio-track.js`, `perform.js` (humanize, swing, double-tracking, techniques) |
 | Songs | `project.js` (Patterns model), `lines.js` (Lines model), `arrange.js`, `automation.js`, `timing.js` (meter + tempo map), `player.js`, `history.js` |
 | Views | `lines-view.js`, `song-view.js`, `piano-roll.js`, `drum-view.js`, `audio-view.js`, `mixer-view.js`, `param-panel.js`, `graphs.js`, `velocity-lane.js`, `automation-lane.js`, `length-ruler.js` |
-| I/O | `store.js`, `samples.js`, `export.js`, `midi.js` (Web MIDI), `midi-file.js`, `recorder.js` + `recorder-worklet.js`, `reference.js`, `parts-library.js` |
+| I/O | `store.js` (server / local folder / browser), `local-folder.js` (File System Access), `samples.js`, `export.js`, `midi.js` (Web MIDI), `midi-file.js`, `recorder.js` + `recorder-worklet.js`, `reference.js`, `parts-library.js` |
 
 Conventions worth knowing:
 - Every canvas view uses `SoundPad.UI.pt(e, el)` for mouse positions and `SoundPad.UI.dpr()` for

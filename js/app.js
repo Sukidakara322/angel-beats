@@ -130,6 +130,8 @@
   const folderBtn = $("folderBtn");
   const restoreBar = $("restoreBar");
   const restoreText = $("restoreText");
+  const folderBar = $("folderBar");
+  const folderBarText = $("folderBarText");
   const scopeEl = $("scopeSwitch");
   const sidebarEl = $("sidebar");
   const dockEl = $("dock");
@@ -665,10 +667,11 @@
     const dur = take.data[0].length / take.sampleRate - offset;
     if (dur < 0.15) { say("Take too short — nothing recorded"); return; }
     say("Saving the take…");
+    let file = null, path = null;
     try {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
-      const file = Rec.toWavFile(take, `Rec ${rt.track.name} ${stamp}.wav`.replace(/[^\w .()+-]+/g, "_"));
-      const [path] = await SoundPad.Samples.upload(file, "user");
+      file = Rec.toWavFile(take, `Rec ${rt.track.name} ${stamp}.wav`.replace(/[^\w .()+-]+/g, "_"));
+      [path] = await SoundPad.Samples.upload(file, "user");
       await SoundPad.Samples.load(path);
       rt.track.audio = rt.track.audio || [];
       rt.track.audio.push({ id: P.uid("aud"), path, start: Math.round(start * 6) / 6, offset, dur, gain: 1 });
@@ -677,7 +680,8 @@
       UI.toast(`Recorded ${dur.toFixed(1)} s into "${rt.track.name}"`, { action: { label: "Undo", onClick: undo } });
       say(`Recorded ${dur.toFixed(1)} s into "${rt.track.name}" at ${L.fmtPos(Math.floor(start))}`);
     } catch (err) {
-      say(`Saving the take failed: ${err.message || err}`);
+      if (file && !path) SoundPad.Export.download(file, file.name);      // never lose a recording
+      say(`Saving the take failed: ${err.message || err}${file && !path ? " — it was downloaded as a file instead" : ""}`);
     }
   }
 
@@ -900,7 +904,7 @@
 
   /** Pick audio files (several / a folder) → onFiles(files), with errors in the status bar. */
   function pickAudio(opts, onFiles) {
-    if (!SoundPad.Samples.available) { say("Samples need the local server — start Sound Pad with start.bat"); return; }
+    if (!SoundPad.Samples.available) { say(SoundPad.Store.isLocal ? "Samples need a folder to live in — open Sound Pad in Chrome or Edge" : "Samples need the local server — start Sound Pad with start.bat"); return; }
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "audio/*,.wav,.mp3,.ogg,.flac,.aif,.aiff,.m4a";
@@ -1251,13 +1255,35 @@
   const autoJson = () => JSON.stringify(isLines() ? L.toRecord(project) : project, (k, v) => (VIEW_KEYS.has(k) ? undefined : v));
   const dirty = () => !!project && autoJson() !== savedJson;
 
+  let saving = false;
   async function saveCurrent(asName = null) {
+    if (saving) return;                              // still asking (folder, overwrite…)
+    saving = true;
+    try { await doSave(asName); } finally { saving = false; }
+  }
+
+  async function doSave(asName) {
+    const S = SoundPad.Store;
     project.name = (asName ?? seqNameInput.value ?? "").trim() || "Untitled song";
+    if (S.isLocal && !S.canFolder) { saveSongFile(); return; }
     let record;
     try {
-      record = await SoundPad.Store.save(currentRecord());
+      const rec = currentRecord();
+      try {
+        record = await S.save(rec);
+      } catch (err) {
+        if (err.code !== "conflict") throw err;
+        const when = new Date(err.existing.savedAt || 0).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+        const pick = await UI.choose(`"${rec.name}" is already in your folder`,
+          `It was saved on ${when}, and it isn't the version you have open. Replace it, or keep both?`,
+          [{ id: "over", label: "Replace it", danger: true }, { id: "copy", label: "Keep both", primary: true }]);
+        if (!pick) { say("Not saved"); return; }
+        if (pick === "copy") rec.name = project.name = await freeSongName(rec);
+        record = await S.save(rec, { overwrite: pick === "over" });
+      }
     } catch (err) {
-      say(`Saving failed: ${err.message || err}`);
+      say(`Not saved: ${err.message || err}`);
+      UI.toast(`Not saved: ${err.message || err}`, { kind: "warn" });
       return;
     }
     currentSeqId = record.id;
@@ -1268,6 +1294,51 @@
     UI.toast(`Saved "${record.name}"`);
     say(`Saved "${record.name}"${SoundPad.Store.folder ? ` in ${SoundPad.Store.folder}` : ""}`);
     renderLibrary();
+  }
+
+  /** "Riff" → "Riff (2)", the first name no saved song of this kind has. */
+  async function freeSongName(rec) {
+    const taken = new Set((await SoundPad.Store.all()).filter((s) => L.isLines(s) === L.isLines(rec)).map((s) => s.name));
+    const base = rec.name.replace(/ \(\d+\)$/, "");
+    let n = 2;
+    while (taken.has(`${base} (${n})`)) n++;
+    return `${base} (${n})`;
+  }
+
+  /** The song as one file in the downloads — to move it to another computer, or where there's no folder. */
+  function saveSongFile() {
+    const rec = currentRecord();
+    rec.name = (seqNameInput.value || project.name || "").trim() || "Untitled song";
+    const file = rec.name.replace(/[\\/:*?"<>|]+/g, "_") + ".json";
+    SoundPad.Export.download(new Blob([JSON.stringify(rec, null, 2)], { type: "application/json" }), file);
+    savedJson = autoJson();
+    say(`Downloaded "${file}" — open it anywhere with File ▾ → Open song file… (recordings and samples aren't inside)`);
+  }
+
+  async function openSongFile() {
+    const file = await pickFile(".json,application/json");
+    if (!file) return;
+    let rec = null;
+    try { rec = JSON.parse(await file.text()); } catch { /* not JSON */ }
+    if (!rec || !(L.isLines(rec) ? Array.isArray(rec.lines) : Array.isArray(rec.tracks) && Array.isArray(rec.parts))) {
+      say(`"${file.name}" isn't a Sound Pad song`);
+      return;
+    }
+    if (!(await okToLeave(`Open "${file.name}"?`))) return;
+    openRecord(rec, null, rec.name || file.name.replace(/\.json$/i, ""));
+    keepUnsaved();
+    say(`Opened "${file.name}" — Save to keep it with your songs`);
+  }
+
+  /** The song just opened isn't saved anywhere yet: autosave it, and ask before replacing it. */
+  function keepUnsaved() {
+    savedJson = null;
+    lastAuto[mode] = null;
+  }
+
+  async function okToLeave(title) {
+    if (!dirty() || !(isLines() ? L.end(project) : P.songEnd(project) || project.parts.some((x) => x.notes.length))) return true;
+    return UI.confirm(title, `"${seqNameInput.value || "This song"}" has changes that aren't saved.`, { ok: "Open", danger: true });
   }
 
   async function saveAs() {
@@ -1290,12 +1361,16 @@
     lastAuto[mode] = json;
     const body = { record: currentRecord(), seqId: currentSeqId, name: seqNameInput.value };
     if (beacon && SoundPad.Store.useServer && navigator.sendBeacon) {
-      navigator.sendBeacon("/api/autosave", new Blob([JSON.stringify({ ...body, kind: mode })], { type: "text/plain" }));
+      navigator.sendBeacon("api/autosave", new Blob([JSON.stringify({ ...body, kind: mode })], { type: "text/plain" }));
     } else {
       SoundPad.Store.autosave(mode, body).catch(() => { lastAuto[mode] = null; });
     }
   }
-  setInterval(() => autosaveNow(), 8000);
+  // Without the server the page can't be sure to finish a save while it closes, so the browser's
+  // safety copy follows closely (Store passes it on to the folder at most every 8 s).
+  let autoTick = 0;
+  setInterval(() => { if (SoundPad.Store.isLocal || ++autoTick % 8 === 0) autosaveNow(); }, 1000);
+  document.addEventListener("visibilitychange", () => { if (document.hidden && SoundPad.Store.isLocal) autosaveNow(); });
   window.addEventListener("beforeunload", () => autosaveNow(true));
 
   /** At start: unsaved work from last time (the newer of the two kinds) → a bar offering to restore it. */
@@ -1312,9 +1387,9 @@
     $("restoreBtn").onclick = () => {
       restoreBar.classList.add("hidden");
       openRecord(a.record, a.seqId || null, a.name || a.record.name || "");
-      savedJson = null;
+      SoundPad.Store.opened(a.seqId, a.base);     // the saved version this work started from
+      keepUnsaved();
       say("Restored your unsaved work — Save to keep it");
-      lastAuto[mode] = null;                      // still unsaved: keep autosaving it
     };
     $("restoreDiscard").onclick = () => {
       restoreBar.classList.add("hidden");
@@ -1412,11 +1487,9 @@
   async function loadSequence(id) {
     const rec = await SoundPad.Store.get(id);
     if (!rec) return;
-    if (dirty() && (isLines() ? L.end(project) : P.songEnd(project) || project.parts.some((x) => x.notes.length))) {
-      const ok = await UI.confirm(`Open "${rec.name}"?`, `"${seqNameInput.value || "This song"}" has changes that aren't saved.`, { ok: "Open", danger: true });
-      if (!ok) return;
-    }
+    if (!(await okToLeave(`Open "${rec.name}"?`))) return;
     openRecord(rec, rec.id, rec.name);
+    SoundPad.Store.opened(rec.id, rec.savedAt);
     say(`Opened "${rec.name}"`);
   }
 
@@ -1443,7 +1516,7 @@
   async function deleteSequence(rec) {
     const ok = await UI.confirm(`Delete "${rec.name}"?`, "The saved song file is removed from the storage folder. This can't be undone.", { ok: "Delete", danger: true });
     if (!ok) return;
-    await SoundPad.Store.remove(rec.id);
+    try { await SoundPad.Store.remove(rec.id); } catch (err) { say(`Not deleted: ${err.message || err}`); return; }
     if (currentSeqId === rec.id) currentSeqId = null;
     Object.values(parked).forEach((w) => { if (w && w.seqId === rec.id) w.seqId = null; });
     renderLibrary();
@@ -1457,7 +1530,9 @@
     if (!list.length) {
       const empty = document.createElement("li");
       empty.className = "lib-empty";
-      empty.textContent = "No saved songs yet — make something and press Save (Ctrl+S).";
+      empty.textContent = SoundPad.Store.isLocal && SoundPad.Store.waiting
+        ? "Reconnect your folder to see your songs."
+        : "No saved songs yet — make something and press Save (Ctrl+S).";
       libListEl.appendChild(empty);
       return;
     }
@@ -1514,6 +1589,8 @@
       { label: "Open…", hint: "Browser → Songs", onClick: () => showPane("songs") },
       { label: "Save", hint: "Ctrl+S", onClick: () => saveCurrent() },
       { label: "Save as…", onClick: () => saveAs() },
+      { label: "Open song file…", hint: "from another computer", onClick: () => openSongFile() },
+      { label: "Download song file", hint: ".json", onClick: () => saveSongFile() },
       "-",
       { label: "Export", sub: [
         { label: "WAV 16-bit", hint: "release", onClick: () => exportSong("wav16") },
@@ -1531,7 +1608,7 @@
       ] },
       "-",
       { label: isLines() ? "Convert to Patterns song…" : "Convert to Lines song…", onClick: () => convertProject() },
-      { label: "Storage folder…", disabled: !SoundPad.Store.useServer, onClick: () => chooseFolder() },
+      { label: "Storage folder…", disabled: !SoundPad.Store.useServer && !SoundPad.Store.canFolder, onClick: () => chooseFolder() },
       { label: "Recording latency…", onClick: () => audioRec.settings() },
       "-",
       { label: "Show hints in the editors", checked: document.body.classList.contains("show-hints"), onClick: () => {
@@ -1674,16 +1751,97 @@
 
   function showStoreNote() {
     storeNoteEl.textContent = SoundPad.Store.backendLabel();
-    storeNoteEl.classList.toggle("warn", !SoundPad.Store.useServer);
-    folderBtn.disabled = !SoundPad.Store.useServer;
-    folderBtn.title = SoundPad.Store.useServer
+    const S = SoundPad.Store;
+    storeNoteEl.classList.toggle("warn", !S.useServer && !S.local);
+    folderBtn.disabled = !S.useServer && !S.canFolder;
+    folderBtn.textContent = S.isLocal ? (S.local ? "📁 Change folder…" : "📁 Choose folder…") : "📁 Storage folder…";
+    folderBtn.title = S.useServer || S.canFolder
       ? "Where songs, the parts library, your sounds, samples and the autosave are kept — pick any folder on this computer"
-      : "Start Sound Pad with start.bat to save files in a folder you choose";
+      : S.isLocal ? "Folders need Chrome or Edge" : "Start Sound Pad with start.bat to save files in a folder you choose";
+    folderBar.classList.toggle("hidden", !S.waiting);
+    if (S.waiting) folderBarText.textContent = `Your folder "${S.waiting.label}" isn't connected — the browser needs your OK to open it`;
   }
+
+  // --- The folder on this computer (web page without the server) -----------------------
+
+  /** Another folder is in use (or the old one is back): everything that comes from it again. */
+  async function folderChanged() {
+    showStoreNote();
+    SoundPad.Samples.reset();
+    await Promise.all([SoundPad.Samples.scan(), SoundPad.SynthUser.load().catch(() => {})]);
+    browser.renderSounds();
+    browser.renderParts();
+    renderLibrary();
+  }
+
+  /** The open song uses files from the folder: build its instruments again so they are heard. */
+  function reloadSamples() {
+    const json = autoJson();
+    if (!json.includes('"smp:') && !SoundPad.Samples.files.some((f) => json.includes(JSON.stringify(f)))) return;
+    showStopped();
+    mountProject(project);
+  }
+
+  /** Pick a folder in the browser's dialog and use it → true if one is in use now. */
+  async function pickFolder() {
+    const S = SoundPad.Store, old = S.local;
+    const next = await S.pick();
+    if (!next) return false;
+    if (old && (await old.handle.isSameEntry(next.folder.handle))) { say(`Already saving to "${S.folder}"`); return true; }
+    const copy = !!old && (await UI.confirm("Copy what you have?", `Copy your songs, parts, sounds and samples from "${S.folder}" into "${next.label}" too? Nothing already there is overwritten, and the old folder stays as it is.`, { ok: "Copy", cancel: "Don't copy" }));
+    if (copy) { say("Copying…"); await old.copyTo(next.folder); }
+    await S.use(next);
+    await folderChanged();
+    UI.toast(`Everything you save goes to "${S.folder}" now`);
+    say(`Saving to "${S.folder}"${copy ? " (copied what you had)" : ""}`);
+    return true;
+  }
+
+  /** Reopen the remembered folder → true if it worked. */
+  async function reconnectFolder() {
+    const S = SoundPad.Store;
+    try {
+      if (!(await S.reconnect())) { say("The folder wasn't opened — allow access to use it"); return false; }
+    } catch (err) {
+      console.warn("[Sound Pad folder]", err);
+      say(`"${S.waiting ? S.waiting.label : "The folder"}" can't be opened — was it moved, or is its drive unplugged? Choose another… to pick it again`);
+      return false;
+    }
+    await folderChanged();
+    say(`Connected to "${S.folder}"`);
+    return true;
+  }
+
+  /** Something has to be saved but no folder is connected (Store calls this once at a time). */
+  let asking = null;
+  function askFolder() {
+    if (!asking) asking = (async () => {
+      if (SoundPad.Store.waiting && (await reconnectFolder())) return true;
+      const ok = await UI.confirm("Where should your songs live?",
+        "Pick one folder on this computer, for example in Documents or OneDrive. Everything Sound Pad makes stays inside it. If the folder already has other files in it, a “Sound Pad” folder is created there.",
+        { ok: "Choose folder…" });
+      return ok && pickFolder();
+    })().finally(() => { asking = null; });
+    return asking;
+  }
+  SoundPad.Store.askFolder = askFolder;
+  SoundPad.Store.onLost = () => { showStoreNote(); UI.toast("Your folder can't be reached any more — reconnect it to save", { kind: "warn", timeout: 10000 }); };
+
+  $("folderReconnect").addEventListener("click", async () => {
+    if (!(await reconnectFolder())) return;
+    reloadSamples();
+    if (!dirty()) offerRestore();
+  });
+  $("folderOther").addEventListener("click", () => chooseFolder());
+
   showStoreNote();
 
-  /** Pick another storage folder (a path typed in — the browser can't hand out folder paths). */
+  /** Pick another storage folder (with the server: a path typed in — the browser can't hand out folder paths). */
   async function chooseFolder() {
+    if (SoundPad.Store.isLocal) {
+      try { if (await pickFolder()) reloadSamples(); } catch (err) { say(`Couldn't use that folder: ${err.message || err}`); }
+      return;
+    }
     const cur = SoundPad.Store.folder || "";
     const next = await UI.prompt("Storage folder", cur, {
       label: "A full path on this computer, e.g. D:\\Music\\Sound Pad. Songs, the parts library, your synth sounds, samples and the autosave go there (it's created if needed). Empty = the app's own folder.",
@@ -1763,7 +1921,7 @@
 
   // Where things are saved, your own sounds and the sample folders first (sampled kits,
   // sampler presets, IRs), so songs that use them load right.
-  Promise.all([SoundPad.Store.settings(), SoundPad.SynthUser.load().catch(() => {}), SoundPad.Samples.scan()]).then(() => {
+  SoundPad.Store.init().then(() => Promise.all([SoundPad.SynthUser.load().catch(() => {}), SoundPad.Samples.scan()])).then(() => {
     showStoreNote();
     SoundPad.Reference.restore();
     mountProject(P.create());

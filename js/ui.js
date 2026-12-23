@@ -190,6 +190,24 @@ SoundPad.UI = {
     }).then((v) => !!v);
   },
 
+  /** Several answers: options = [{ id, label, primary, danger }] → the picked id, or null (Cancel / Esc). */
+  choose(title, text, options) {
+    return this._dialog((box, done) => {
+      box.innerHTML = `<h3></h3><p class="ui-dlg-text"></p><div class="ui-dlg-btns"></div>`;
+      box.querySelector("h3").textContent = title;
+      box.querySelector(".ui-dlg-text").textContent = text;
+      const row = box.querySelector(".ui-dlg-btns");
+      [{ id: null, label: "Cancel" }, ...options].forEach((o) => {
+        const b = document.createElement("button");
+        b.className = "tbtn small" + (o.danger ? " danger-fill" : o.primary ? " save" : "");
+        b.textContent = o.label;
+        b.addEventListener("click", () => done(o.id));
+        row.appendChild(b);
+        if (o.primary) setTimeout(() => b.focus(), 0);
+      });
+    });
+  },
+
   // --- Toasts ----------------------------------------------------------------------
 
   /** A short message at the bottom. action = { label, onClick } (e.g. Undo). */

@@ -1,7 +1,7 @@
 /* ------------------------------------------------------------------
  * Sound Pad — Sample library
- * Audio files in the server's ./samples folder (scanned when the page
- * loads, see ROADMAP.md "Getting good sounds into samples/"):
+ * Audio files in the samples folder — the server's, or the one in the folder
+ * you picked (Store "local" mode). Scanned when the page loads, see ROADMAP.md "Getting good sounds into samples/":
  *
  *   samples/drums/<Kit>/<pad>….wav   sampled drum kits (round robin, velocity layers)
  *   samples/instruments/…            Sampler presets
@@ -14,7 +14,7 @@
  * export (an AudioBuffer works in any context; a different sample rate is
  * resampled by the source node).
  *
- *   await Samples.scan()          list the files (needs the local server)
+ *   await Samples.scan()          list the files
  *   Samples.get(path)             the decoded buffer now, or null (starts loading)
  *   await Samples.load(path)      the decoded buffer
  *   await Samples.upload(file)    → the new path (in user/)
@@ -24,18 +24,25 @@ window.SoundPad = window.SoundPad || {};
 SoundPad.Samples = {
   AUDIO: /\.(wav|mp3|ogg|flac|aiff?|m4a)$/i,
   files: [],             // every audio file, relative to ./samples
-  available: false,      // false without the local server (opened as a file)
+  available: false,      // false = nowhere to keep samples (opened as a file, or no folder support)
   _buffers: new Map(),   // path → AudioBuffer
   _loading: new Map(),   // path → Promise<AudioBuffer>
   _listeners: [],
 
-  /** Ask the server what's in ./samples. Never throws: no server = no samples. */
+  /** List what's in the samples folder. Never throws: no server / no folder = no samples. */
   async scan() {
+    const S = SoundPad.Store;
     try {
-      const res = await fetch("/api/samples", { cache: "no-store" });
-      if (!res.ok) throw new Error(res.statusText);
-      const data = await res.json();
-      this.files = (data.files || []).filter((f) => this.AUDIO.test(f)).sort((a, b) => a.localeCompare(b));
+      let files;
+      if (S.isLocal) {
+        if (!S.canFolder) throw new Error("no folder support");
+        files = await S._list((f) => f.listSamples());
+      } else {
+        const res = await fetch("api/samples", { cache: "no-store" });
+        if (!res.ok) throw new Error(res.statusText);
+        files = (await res.json()).files || [];
+      }
+      this.files = files.filter((f) => this.AUDIO.test(f)).sort((a, b) => a.localeCompare(b));
       this.available = true;
     } catch {
       this.files = [];
@@ -50,8 +57,13 @@ SoundPad.Samples = {
     this._listeners.push(fn);
   },
 
+  /** Forget everything loaded (another folder: the same path may be another sound). */
+  reset() {
+    [this._buffers, this._loading, this._files].forEach((m) => m.clear());
+  },
+
   url(path) {
-    return "/samples/" + path.split("/").map(encodeURIComponent).join("/");
+    return "samples/" + path.split("/").map(encodeURIComponent).join("/");
   },
 
   /** File name without folder or extension ("Mesa 4x12 V30"). */
@@ -119,11 +131,14 @@ SoundPad.Samples = {
 
   _file(path) {
     if (!this._files.has(path)) {
-      const p = fetch(this.url(path)).then((r) => {
-        if (!r.ok) throw new Error(`${path}: ${r.status}`);
-        return r.arrayBuffer();
-      });
-      p.catch(() => this._files.delete(path));
+      const S = SoundPad.Store;
+      const p = S.isLocal
+        ? (S.local ? S.local.readSample(path) : Promise.reject(new Error(`${path}: the folder isn't connected`)))
+        : fetch(this.url(path)).then((r) => {
+          if (!r.ok) throw new Error(`${path}: ${r.status}`);
+          return r.arrayBuffer();
+        });
+      p.catch(() => { if (this._files.get(path) === p) this._files.delete(path); });
       this._files.set(path, p);
     }
     return this._files.get(path);
@@ -144,8 +159,8 @@ SoundPad.Samples = {
     if (this._loading.has(key)) return this._loading.get(key);
     const p = this._file(path)
       .then((data) => this._decoder(r).decodeAudioData(data.slice(0)))     // decoding detaches its input: copy
-      .then((buf) => { this._buffers.set(key, buf); this._loading.delete(key); return buf; })
-      .catch((err) => { this._loading.delete(key); console.warn("[Sound Pad samples]", err); throw err; });
+      .then((buf) => { if (this._loading.get(key) === p) { this._buffers.set(key, buf); this._loading.delete(key); } return buf; })
+      .catch((err) => { if (this._loading.get(key) === p) this._loading.delete(key); console.warn("[Sound Pad samples]", err); throw err; });
     this._loading.set(key, p);
     return p;
   },
@@ -156,15 +171,19 @@ SoundPad.Samples = {
   },
 
   /**
-   * Send files to the server → their paths. `dest` = "user" (default), "ir/cab",
+   * Store files in the samples folder → their paths. `dest` = "user" (default), "ir/cab",
    * "ir/reverb" or "drums/<kit name>". Rescans once at the end.
    */
   async upload(files, dest = "user") {
     const paths = [];
     for (const file of [].concat(files)) {
       if (!this.AUDIO.test(file.name)) continue;
+      if (SoundPad.Store.isLocal) {
+        paths.push(await SoundPad.Store._write((f) => f.saveSample(file, dest)));
+        continue;
+      }
       const q = `name=${encodeURIComponent(file.name)}&dest=${encodeURIComponent(dest)}`;
-      const res = await fetch("/api/samples/upload?" + q, {
+      const res = await fetch("api/samples/upload?" + q, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream" },
         body: file,
