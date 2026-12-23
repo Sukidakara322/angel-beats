@@ -81,10 +81,12 @@
           <button data-pane="sounds" class="active" title="Every sound: click to hear it, + to add a track">Sounds</button>
           <button data-pane="parts" title="Your parts library: riffs and beats to reuse in any song">Parts</button>
           <button data-pane="songs" title="Saved songs, and where they're stored">Songs</button>
+          <button data-pane="tab" title="Guitar / bass tab → notes: type a fret, read the note to place">Tab</button>
           <button class="sb-collapse" id="sidebarToggle" title="Hide the browser (B)">⟨</button>
         </div>
         <div class="sb-pane" data-pane="sounds" id="soundsPane"></div>
         <div class="sb-pane hidden" data-pane="parts" id="partsPane"></div>
+        <div class="sb-pane hidden" data-pane="tab" id="tabPane"></div>
         <div class="sb-pane hidden" data-pane="songs" id="songsPane">
           <div class="pane-head">
             <span class="store-note" id="storeNote"></span>
@@ -188,6 +190,7 @@
   <script src="js/song-overview.js"></script>
   <script src="js/templates.js"></script>
   <script src="js/browser.js"></script>
+  <script src="js/tab-helper.js"></script>
   <script src="js/history.js"></script>
   <script src="js/midi.js"></script>
   <script src="js/recorder.js"></script>

@@ -977,6 +977,8 @@
     onSavePart: () => (isLines() ? saveSelectionToLibrary() : savePartToLibrary(activeRt())),
   });
 
+  new SoundPad.TabHelper($("tabPane"));       // guitar / bass tab → notes
+
   /** After a sample scan: sampled kits, sampler presets and IR lists follow the samples folder. */
   SoundPad.Samples.onScan(() => {
     SoundPad.registerSampleKits();

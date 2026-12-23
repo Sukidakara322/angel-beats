@@ -946,3 +946,22 @@ kbd { font-family: inherit; font-size: 12px; padding: 1px 6px; border: 1px solid
 .editor.fill .mx-strips { flex: 1; min-height: 0; align-items: stretch; }
 .editor.fill .mx-strip { min-height: 0; }
 .editor.fill .mx-fader-row, .app:has(.dock.folded) .editor.fill .mx-fader-row { flex: 1; min-height: 70px; height: auto; }
+
+/* ===== Browser → Tab: guitar / bass tab → notes ===== */
+.th-top { display: flex; gap: 6px; align-items: center; }
+.th-tuning { flex: 1; min-width: 0; padding: 6px; font-size: 12px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; }
+.th-head, .th-row { display: grid; grid-template-columns: 40px 54px 1fr; align-items: center; gap: 10px; }
+.th-head { font-size: 11px; color: var(--muted); padding: 0 8px; }
+.th-head span:last-child { text-align: right; }
+.th-rows { display: flex; flex-direction: column; gap: 4px; }
+.th-row { padding: 4px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; }
+.th-row:focus-within { border-color: var(--accent-2); }
+.th-row b { font-size: 15px; text-align: center; }
+.th-row input { width: 100%; padding: 5px; font-size: 15px; text-align: center; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.th-row input:focus { outline: none; border-color: var(--accent-2); }
+.th-row input.bad { border-color: var(--accent); color: var(--accent); }
+.th-row output { min-height: 24px; font-size: 18px; font-weight: 700; color: var(--step-on); text-align: right; }
+.th-result { display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border: 1px solid var(--accent-2); border-radius: 8px; font-size: 12px; color: var(--muted); }
+.th-result b { font-size: 15px; color: var(--text); }
+.th-result.empty { border-color: var(--line); }
+.th-clear { align-self: flex-start; }

@@ -20,6 +20,8 @@ Contents: [Work it out yourself](#work-it-out-yourself) · [Guitar](#guitar--sta
 ## Work it out yourself
 Two separate skills. To copy a song you only need the first one: the tab already tells you which strings to play.
 
+**Quickest way:** in Sound Pad, open **Tab** in the browser on the left, type the frets next to their strings and read the notes.
+
 ### Where to look
 
 | My question | Answer |

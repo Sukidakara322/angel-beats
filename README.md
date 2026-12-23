@@ -72,7 +72,7 @@ The window always fills the screen; nothing important scrolls away.
 |---|---|
 | **Top bar** | ▶ play / stop (Space) · ● record (R) · **Song / Part** — what ▶ plays (see below) · position (bar · beat) · undo / redo · **BPM**, **Time** signature, **Swing** · 🎹 MIDI keyboard · 🔊 monitor volume (only what you hear, not part of the mix) · song name · **Save** · **File ▾** · **A− / A+** UI size · **?** help |
 | **Song bar** | The whole song at a glance: its length (m:ss with tempo changes, and bars), the sections (markers) as coloured blocks, the loop, the playhead and the position. **Click a section to loop it**, click outside the sections to stop looping. On the right: loudness while playing, and **⚠ Limiter** in red when the mix is too hot ([§8](#8-master-loudness-and-true-peak)). |
-| **Browser** (left) | **Sounds** — every sound, searchable ([§6](#6-instruments-and-their-sounds)) · **Parts** — your library of riffs and beats ([§13](#13-saving-the-storage-folder-autosave-parts-library)) · **Songs** — saved songs and the storage folder. Drag its edge to resize; **Ctrl+B** hides / shows it. |
+| **Browser** (left) | **Sounds** — every sound, searchable ([§6](#6-instruments-and-their-sounds)) · **Parts** — your library of riffs and beats ([§13](#13-saving-the-storage-folder-autosave-parts-library)) · **Songs** — saved songs and the storage folder · **Tab** — type the frets of a guitar / bass tab (Songsterr…), read the notes to place. Drag its edge to resize; **Ctrl+B** hides / shows it. |
 | **View tabs** | Patterns: one tab per track, **♫ Song**, **🎚 Mixer**. Lines: **✎ Lines**, **🎚 Mixer**. **+ Add track / + Add line** opens the sound browser. Right-click a track tab for its options. |
 | **Panel** (bottom) | **Sound** — the selected track's instrument controls · **Effects** — its mixer effects. It follows what you select: a track tab, a line, a Song lane, a Mixer strip (a bus, Reverb, Delay or the Master shows its effects). Drag its top edge to resize; double-click the edge or **Ctrl+P** folds it. |
 | **Status bar** | The latest message: what was done, or a hint for the next step. |
@@ -521,7 +521,7 @@ second, separate instance — used for testing on another `PORT`).
 
 | Area | Files |
 |---|---|
-| App shell, focus, dock, file menu | `app.js`, `ui.js` (UI size, menus, dialogs, toasts, splitters, help), `browser.js`, `templates.js`, `song-overview.js` |
+| App shell, focus, dock, file menu | `app.js`, `ui.js` (UI size, menus, dialogs, toasts, splitters, help), `browser.js`, `tab-helper.js` (tab → notes), `templates.js`, `song-overview.js` |
 | Audio core | `engine.js` (context, scheduler, master chain), `limiter-worklet.js` (true-peak limiter), `dynamics-worklet.js` (gate / transients), `reverb-worklet.js`, `mix.js` (channel strip, buses, FX returns), `loudness.js` |
 | Instruments | `instruments.js` (registry), `synth.js`, `drums.js`, `guitar.js`, `bass-guitar.js`, `sampler.js`, `audio-track.js`, `perform.js` (humanize, swing, double-tracking, techniques) |
 | Songs | `project.js` (Patterns model), `lines.js` (Lines model), `arrange.js`, `automation.js`, `timing.js` (meter + tempo map), `player.js`, `history.js` |
